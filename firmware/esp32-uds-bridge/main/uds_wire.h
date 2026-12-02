@@ -61,11 +61,23 @@
  * each followed by its MP ACK, and report both as NIFI_TX; interval_us 0 stops it. STOP stops everything. */
 #define UDS_CMD_NIFI_HOST 0x21   /* {channel:u8, flags:u8 (NIFI_START's, and UDS_NIFI_HOST_DECOY), mac[6], beacon_interval_tu:u16} */
 #define UDS_NIFI_HOST_DECOY 0x04 /* the radio hardware owns a twin of mac, so it acknowledges nothing sent to mac */
+/* NIFI_HOST's further optional bytes (firmware with UDS_HELLO_FEATURE_NIFI_TSF): two reserved ones (0), then
+ *   {beacon_mode:u8 (UDS_NIFI_BEACON_*)} or {beacon_mode:u8, cmd_offset_us:u16}.
+ * The radio writes its own TSF counter into every beacon it sends (whatever the frame held), and a DS times its wake-ups from
+ * that TSF: it expects the beacons, and the host's vblanks (the Nintendo element's vtsf), on that clock. TSF mode sends
+ * SET_BEACON's template just after each multiple of its own beacon interval of that counter, as a retail host's beacons are (TSF
+ * 204 us past it), with the vtsf, the DTIM count and the sequence number filled in, and reports each as NIFI_BEACON. A NIFI_CMD
+ * with UDS_NIFI_ACK_AT_VBLANK then waits for cmd_offset_us (default 600) past a vblank of that counter (TSF multiples of
+ * 16715 us), unless it is already within UDS_NIFI_VBLANK_WINDOW_US after that point. */
+#define UDS_NIFI_BEACON_TSF 0x01          /* beacons timed and stamped on the radio's TSF counter */
+#define UDS_NIFI_BEACON_COUNTER_SHIFT 1   /* bits 1-2: which of the radio's four TSF counters (0 = the station's) */
+#define UDS_NIFI_VBLANK_WINDOW_US 6000
 #define UDS_CMD_NIFI_POLL 0x22   /* {interval_us:u32, reply_time_us:u16, client_mask:u16, duration:u16, ack_mode:u8, ack_delay_us:u16,
                                   *  ack_count:u16, payload...}: CMD body = reply_time, client_mask, payload */
 #define UDS_NIFI_ACK_NONE 0      /* no MP ACK */
 #define UDS_NIFI_ACK_FIXED 1     /* the ACK ack_delay_us after the CMD's transmit-done callback */
 #define UDS_NIFI_ACK_REPLY 2     /* as soon as a reply is heard, or ack_delay_us after the CMD's transmit-done without one */
+#define UDS_NIFI_ACK_AT_VBLANK 0x10  /* NIFI_CMD in TSF mode: held until cmd_offset_us past a vblank of the radio's TSF */
 #define UDS_NIFI_ACK_OPTIMISTIC 0x80 /* with FIXED or REPLY: the ACK reports every client heard, whether or not its reply was */
 /* The host's own CMD (melonDS's), sent at once, then the board's MP ACK as NIFI_POLL's would be (its sequence number the CMD's
  * plus one). No STATUS when it is taken: NIFI_TX reports both frames; a refused one answers with STATUS. */
@@ -82,6 +94,8 @@
                                           * and older image. */
 #define UDS_HELLO_FEATURE_NIFI 0x08      /* NIFI_START and NIFI_RX: the DS capture (the uds line only: CONFIG_UDS_NIFI) */
 #define UDS_HELLO_FEATURE_NIFI_HOST 0x10 /* NIFI_HOST, NIFI_POLL and NIFI_TX: the board as a DS host (an experiment) */
+/* 0x20 is the Download Play firmware's (2.2, not released). */
+#define UDS_HELLO_FEATURE_NIFI_TSF 0x40  /* NIFI_HOST's beacon_mode (TSF-timed beacons), NIFI_CMD's AT_VBLANK, NIFI_BEACON */
 #define UDS_EVT_STATUS 0x82    /* {request_type:u8, result:s32 LE}, echoes the request seq */
 #define UDS_EVT_RX 0x83        /* {channel:u8, rssi:s8, rx_flags:u8, mpdu...} */
 #define UDS_EVT_LOG 0x84       /* {text...} */
@@ -101,10 +115,14 @@
  *   sig_len:u16 LE (the length the radio reported, FCS included), mpdu... */
 #define UDS_EVT_NIFI_RX 0xA0
 /* A CMD or MP ACK the board sent in NIFI_POLL: {kind:u8 (1 CMD, 2 ACK), result:u8 (0 queued, else esp_wifi_80211_tx failed),
- * seq:u16, queued_us:u32, done_us:u32 (its transmit-done callback, 0 none within 3 ms), reply_us:u32 (the capture callback of the
+ * seq:u16, queued_us:u32, done_us:u32 (its transmit-done callback, 0 none within 20 ms), reply_us:u32 (the capture callback of the
  * first reply heard after the CMD, 0 none yet), client_fail:u16 (the ACK's bitmask)}. Times are the board's esp_timer, as NIFI_RX's
  * callback_us. */
 #define UDS_EVT_NIFI_TX 0xA1
+/* A beacon sent in TSF mode: {sequence:u16, counter:u8, flags:u8 (bit 0 TSF mode, bit 1 a slot skipped before it), tsf:u64 (the
+ * counter just before it was handed to the radio), target:u64 (the TBTT it was meant for), esp_us:u32 (esp_timer then),
+ * counters:4 x u32 (the low words of all four TSF counters then)}. 0xA2-0xA4 are the Download Play firmware's (2.2). */
+#define UDS_EVT_NIFI_BEACON 0xA5
 #define UDS_NIFI_TX_CMD 1
 #define UDS_NIFI_TX_ACK 2
 #define UDS_NIFI_RX_TRUNCATED 0x01

@@ -17,6 +17,8 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "esp_rom_sys.h"
 #include "nvs_flash.h"
 #include "uds_wire.h"
 
@@ -61,6 +63,28 @@ static uint8_t *s_event;  /* EVENT_BYTES: promiscuous_rx, on the Wi-Fi task only
 static size_t s_beacon_length;
 static uint16_t s_beacon_sequence;
 static wifi_phy_rate_t s_current_rate = (wifi_phy_rate_t)-1;
+
+#define DS_VBLANK_US 16715 /* the DS's frame: 560190 cycles of its 33.51 MHz clock */
+
+/* TSF mode (NIFI_HOST's beacon_mode, uds_wire.h): the radio writes its own TSF counter into every beacon it sends, so the beacons
+ * go out just after that counter's TBTTs, as a retail DS host's do, and the CMDs on its vblanks. The counter is read through
+ * libpp (IDF 6.1): esp_wifi_get_tsf_time answers 0 for a station that never connected, which this one is. */
+#if CONFIG_IDF_TARGET_ESP32
+extern uint64_t hal_get_tsf_time(int index); /* the classic ESP32's libpp has no tsf_hal; index 0 the station's */
+#else
+extern int tsf_hal_get_counter_value(int index, uint32_t *low, uint32_t *high);
+#endif
+#define TSF_WAKE_EARLY_US 600 /* the beacon timer fires this long before the TBTT, then waits on the counter itself */
+#define TSF_AFTER_TBTT_US 60  /* the beacon handed to the radio this long after the TBTT: a retail host's TSF reads 204 us past it */
+#define TSF_LATE_US 3000      /* later than this past the TBTT, the slot is skipped */
+static bool s_tsf_beacons;
+static uint8_t s_tsf_counter;
+static uint16_t s_cmd_offset_us = 600;
+static uint64_t s_next_tbtt;
+static bool s_tsf_skipped;
+/* Counts the radio's starts and stops. Each one sets the TSF counter back to about 0, so whatever was waiting for a value of the
+ * old count would wait for good (the timer task did, and every later start sent no beacons until the board was rebooted). */
+static volatile uint32_t s_tsf_generation;
 
 static wifi_phy_rate_t map_rate(uint8_t rate500k)
 {
@@ -181,9 +205,143 @@ static esp_err_t transmit_locked(const uint8_t *mpdu, size_t length)
     return result;
 }
 
+uint64_t radio_tsf_counter(uint8_t index)
+{
+#if CONFIG_IDF_TARGET_ESP32
+    return index ? 0 : hal_get_tsf_time(0);
+#else
+    uint32_t low = 0, high = 0;
+    tsf_hal_get_counter_value(index & 3, &low, &high);
+    return ((uint64_t)high << 32) | low;
+#endif
+}
+
+uint64_t radio_tsf(void) { return radio_tsf_counter(s_tsf_counter); }
+
+bool radio_tsf_mode(void) { return s_running && s_tsf_beacons; }
+
+/* Spinning on the counter: a short pause between reads, so that the driver's own reads of the latch are not crowded out. */
+static bool wait_tsf(uint64_t target, uint32_t generation, int64_t limit_us)
+{
+    /* False when the radio was restarted or stopped meanwhile, or after `limit_us` whatever the counter says. */
+    const int64_t deadline = esp_timer_get_time() + limit_us;
+    for (;;) {
+        if (generation != s_tsf_generation || esp_timer_get_time() > deadline) return false;
+        const int64_t left = (int64_t)(target - radio_tsf());
+        if (left <= 0) return true;
+        if (left > 2500) vTaskDelay(1);
+        else esp_rom_delay_us(10);
+    }
+}
+
+void radio_wait_vblank(void)
+{
+    if (!radio_tsf_mode()) return;
+    const uint64_t now = radio_tsf();
+    const uint32_t offset = s_cmd_offset_us % DS_VBLANK_US;
+    const uint32_t since = (uint32_t)((now % DS_VBLANK_US + DS_VBLANK_US - offset) % DS_VBLANK_US); /* time past the point */
+    if (since < UDS_NIFI_VBLANK_WINDOW_US) return;
+    wait_tsf(now + (DS_VBLANK_US - since), s_tsf_generation, 2 * DS_VBLANK_US);
+}
+
+/* The template's Nintendo element vtsf (its last vblank, in 64 us units) and its TIM's DTIM count, for a beacon stamped `tsf`
+ * and meant for TBTT number `slot`. */
+static void patch_ds_beacon(uint64_t tsf, uint64_t slot)
+{
+    size_t offset = 24 + 12;
+    while (offset + 2 <= s_beacon_length) {
+        const uint8_t tag = s_beacon[offset], length = s_beacon[offset + 1];
+        if (offset + 2 + length > s_beacon_length) break;
+        uint8_t *element = s_beacon + offset + 2;
+        if (tag == 5 && length >= 2 && element[1]) { /* TIM: count, period, ... */
+            element[0] = (uint8_t)(element[1] - 1 - slot % element[1]);
+        } else if (tag == 0xDD && length >= 8 && element[0] == 0x00 && element[1] == 0x09 && element[2] == 0xBF &&
+                   element[3] == 0x00) {
+            const uint16_t vtsf = (uint16_t)((tsf - tsf % DS_VBLANK_US) >> 6);
+            element[6] = (uint8_t)vtsf;
+            element[7] = (uint8_t)(vtsf >> 8);
+        }
+        offset += 2 + length;
+    }
+}
+
+static void schedule_tsf_beacon(void)
+{
+    int64_t delay = (int64_t)(s_next_tbtt - TSF_WAKE_EARLY_US) - (int64_t)radio_tsf();
+    if (delay < 50) delay = 50;
+    if (delay > 2 * (int64_t)s_beacon_interval_us) delay = s_beacon_interval_us; /* the tick finds its place again */
+    esp_timer_stop(s_beacon_timer); /* one timer: a start while it runs is refused */
+    esp_timer_start_once(s_beacon_timer, (uint64_t)delay);
+}
+
+static void put_le(uint8_t *p, uint64_t v, int bytes)
+{
+    for (int i = 0; i < bytes; ++i) p[i] = (uint8_t)(v >> (8 * i));
+}
+
+/* TSF mode's beacon: just after the counter's next TBTT, then the timer set for the one after. */
+static void tsf_beacon_tick(void)
+{
+    const uint32_t generation = s_tsf_generation;
+    const uint64_t interval = s_beacon_interval_us;
+    uint64_t now = radio_tsf();
+    const uint64_t tbtt = s_next_tbtt;
+    if (!s_running) return;
+    /* Fell behind (a stall), or the counter went back: the next TBTT. */
+    if (now > tbtt + TSF_LATE_US || tbtt > now + interval) {
+        s_next_tbtt = now - now % interval + interval;
+        s_tsf_skipped = true;
+        schedule_tsf_beacon();
+        return;
+    }
+    const bool reached = wait_tsf(tbtt + TSF_AFTER_TBTT_US, generation, 20000);
+    bool locked = false;
+    const int64_t deadline = esp_timer_get_time() + TSF_LATE_US;
+    while (reached && generation == s_tsf_generation && !(locked = xSemaphoreTake(s_tx_lock, 0) == pdTRUE) &&
+           esp_timer_get_time() < deadline)
+        esp_rom_delay_us(20);
+    if (locked) {
+        /* The same start, interval and TBTT as when this tick began: else its moment is not a TBTT any more. */
+        if (s_running && s_beacon_length >= 36 && generation == s_tsf_generation && tbtt == s_next_tbtt) {
+            now = radio_tsf();
+            const uint64_t slot = s_next_tbtt / interval;
+            patch_ds_beacon(now, slot);
+            put_le(s_beacon + 24, now, 8); /* the radio writes its own; this is in case it does not */
+            const uint16_t sequence = s_beacon_sequence++;
+            const uint16_t sequence_control = (uint16_t)((sequence & 0x0FFF) << 4);
+            s_beacon[22] = (uint8_t)sequence_control;
+            s_beacon[23] = (uint8_t)(sequence_control >> 8);
+            set_tx_rate(s_beacon_rate);
+            const int64_t esp_us = esp_timer_get_time();
+            if (transmit_locked(s_beacon, s_beacon_length) == ESP_OK) ++s_stats.beacons_sent;
+            uint8_t event[2 + 1 + 1 + 8 + 8 + 4 + 16];
+            put_le(event, sequence & 0x0FFF, 2);
+            event[2] = s_tsf_counter;
+            event[3] = (uint8_t)(1 | (s_tsf_skipped ? 2 : 0));
+            put_le(event + 4, now, 8);
+            put_le(event + 12, s_next_tbtt, 8);
+            put_le(event + 20, (uint64_t)esp_us, 4);
+            for (int i = 0; i < 4; ++i) put_le(event + 24 + 4 * i, radio_tsf_counter((uint8_t)i), 4);
+            s_tsf_skipped = false;
+            if (s_sink) s_sink(UDS_EVT_NIFI_BEACON, event, sizeof(event));
+        }
+        xSemaphoreGive(s_tx_lock);
+    } else {
+        s_tsf_skipped = true;
+    }
+    /* Restarted, or its interval changed, meanwhile: whoever did that set the next one. */
+    if (generation != s_tsf_generation || tbtt != s_next_tbtt) return;
+    s_next_tbtt += interval;
+    if (s_running && s_tsf_beacons) schedule_tsf_beacon();
+}
+
 static void beacon_tick(void *unused)
 {
     (void)unused;
+    if (s_tsf_beacons) {
+        tsf_beacon_tick();
+        return;
+    }
     if (xSemaphoreTake(s_tx_lock, 0) != pdTRUE) return; /* a frame is going out; next tick */
     if (s_running && s_beacon_length >= 36) {
         const uint64_t timestamp = (uint64_t)esp_timer_get_time();
@@ -308,6 +466,8 @@ static esp_err_t start(uint8_t channel, const uint8_t mac[6], bool decoy_hw_mac,
     if (result != ESP_OK) return result;
 
     xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    ++s_tsf_generation;
+    esp_timer_stop(s_beacon_timer);
     if (s_running) {
         esp_wifi_set_promiscuous(false);
         esp_wifi_stop();
@@ -357,7 +517,27 @@ static esp_err_t start(uint8_t channel, const uint8_t mac[6], bool decoy_hw_mac,
             /* NiFi capture: no beacons. The DS host mode (beacon_interval_us set): the DS's interval, 2 Mbps short preamble. */
             s_beacon_interval_us = beacon_interval_us ? beacon_interval_us : BEACON_INTERVAL_US;
             s_beacon_rate = nifi ? WIFI_PHY_RATE_2M_S : WIFI_PHY_RATE_1M_L;
-            if (!nifi || beacon_interval_us) esp_timer_start_periodic(s_beacon_timer, s_beacon_interval_us);
+            if (s_tsf_beacons) {
+                /* The counter has to be running: else esp_timer's beacons, as without TSF mode. */
+                const uint64_t first = radio_tsf();
+                esp_rom_delay_us(2000);
+                const uint64_t second = radio_tsf();
+                ESP_LOGI("radio", "TSF beacons: counter %u read %llu then %llu (2 ms later)", s_tsf_counter,
+                         (unsigned long long)first, (unsigned long long)second);
+                if (second <= first || second - first > 10000) {
+                    ESP_LOGE("radio", "TSF beacons: counter %u is not running; esp_timer beacons instead", s_tsf_counter);
+                    s_tsf_beacons = false;
+                }
+            }
+            if (s_tsf_beacons) {
+                const uint64_t now = radio_tsf();
+                ++s_tsf_generation; /* the counter was set back by the start */
+                s_next_tbtt = now - now % s_beacon_interval_us + s_beacon_interval_us;
+                s_tsf_skipped = false;
+                schedule_tsf_beacon();
+            } else if (!nifi || beacon_interval_us) {
+                esp_timer_start_periodic(s_beacon_timer, s_beacon_interval_us);
+            }
         }
     }
     xSemaphoreGive(s_tx_lock);
@@ -370,17 +550,23 @@ static esp_err_t start(uint8_t channel, const uint8_t mac[6], bool decoy_hw_mac,
 
 esp_err_t radio_start(uint8_t channel, const uint8_t mac[6], bool decoy_hw_mac)
 {
+    s_tsf_beacons = false;
     return start(channel, mac, decoy_hw_mac, false, 0, 0);
 }
 
 esp_err_t radio_start_nifi(uint8_t channel, const uint8_t mac[6], uint8_t flags)
 {
+    s_tsf_beacons = false;
     return start(channel, mac, false, true, flags, 0);
 }
 
-esp_err_t radio_start_nifi_host(uint8_t channel, const uint8_t mac[6], uint8_t flags, uint16_t beacon_interval_tu)
+esp_err_t radio_start_nifi_host(uint8_t channel, const uint8_t mac[6], uint8_t flags, uint16_t beacon_interval_tu, uint8_t beacon_mode,
+                                uint16_t cmd_offset_us)
 {
     if (!beacon_interval_tu) return ESP_ERR_INVALID_ARG;
+    s_tsf_beacons = (beacon_mode & UDS_NIFI_BEACON_TSF) != 0;
+    s_tsf_counter = (uint8_t)((beacon_mode >> UDS_NIFI_BEACON_COUNTER_SHIFT) & 3);
+    s_cmd_offset_us = cmd_offset_us ? cmd_offset_us : 600;
     return start(channel, mac, (flags & UDS_NIFI_HOST_DECOY) != 0, true, flags, (uint32_t)beacon_interval_tu * 1024);
 }
 
@@ -388,6 +574,7 @@ esp_err_t radio_stop(void)
 {
     nifi_host_stop();
     xSemaphoreTake(s_tx_lock, portMAX_DELAY);
+    ++s_tsf_generation;
     esp_timer_stop(s_beacon_timer);
     s_beacon_length = 0;
     if (s_running) {
@@ -441,6 +628,17 @@ esp_err_t radio_set_beacon(const uint8_t *mpdu, size_t length)
     xSemaphoreTake(s_tx_lock, portMAX_DELAY);
     if (length) memcpy(s_beacon, mpdu, length);
     s_beacon_length = length;
+    /* TSF mode follows the template's own interval: a Gen 5 game picks a new one each time it starts hosting, and restarting the
+     * radio for that would set the clock a DS follows back to 0. */
+    if (length && s_running && s_tsf_beacons) {
+        const uint32_t interval = (uint32_t)(mpdu[32] | (mpdu[33] << 8)) * 1024;
+        if (interval && interval != s_beacon_interval_us) {
+            s_beacon_interval_us = interval;
+            const uint64_t now = radio_tsf();
+            s_next_tbtt = now - now % interval + interval;
+            schedule_tsf_beacon();
+        }
+    }
     xSemaphoreGive(s_tx_lock);
     return ESP_OK;
 }

@@ -48,7 +48,7 @@
 #endif
 /* The DS side (NiFi): the uds line only (Kconfig.projbuild, UDS_NIFI). */
 #if CONFIG_UDS_NIFI
-#define FEATURE_NIFI (UDS_HELLO_FEATURE_NIFI | UDS_HELLO_FEATURE_NIFI_HOST)
+#define FEATURE_NIFI (UDS_HELLO_FEATURE_NIFI | UDS_HELLO_FEATURE_NIFI_HOST | UDS_HELLO_FEATURE_NIFI_TSF)
 #else
 #define FEATURE_NIFI 0
 #endif
@@ -66,7 +66,6 @@ static SemaphoreHandle_t s_write_lock;
 /* The 3DS side's buffers come from the heap when it starts (app_main), so that a board in GB-Link Switch LDN's mode
  * (bridge_mode.h) does not carry them. */
 static uint8_t *s_encoded;    /* UDS_WIRE_MAX_ENCODED */
-static uint8_t *s_event_item; /* 1 + UDS_WIRE_MAX_PAYLOAD */
 static volatile bool s_host_seen;
 static bool s_host_released; /* the host since the last HELLO has been quiet long enough, and the wrapper was told (main loop) */
 
@@ -125,11 +124,15 @@ static bool event_sink(uint8_t type, const uint8_t *payload, size_t length)
     if (gbwrap_active()) {
         return type == UDS_EVT_RX ? gbwrap_sink_rx(payload, length) : true;
     }
-    uint8_t *item = s_event_item;
+    /* Written straight into the ring: the Wi-Fi task, the DS host's task and the beacon timer all send events, and a shared
+     * staging buffer let one overwrite another's. */
     if (length > UDS_WIRE_MAX_PAYLOAD) return false;
+    void *slot = NULL;
+    if (xRingbufferSendAcquire(s_rx_ring, &slot, 1 + length, 0) != pdTRUE || !slot) return false;
+    uint8_t *item = slot;
     item[0] = type;
     memcpy(item + 1, payload, length);
-    return xRingbufferSend(s_rx_ring, item, 1 + length, 0) == pdTRUE;
+    return xRingbufferSendComplete(s_rx_ring, slot) == pdTRUE;
 }
 
 /* diag.h's queue: a log line as a LOG frame, through the same ring and task as the radio's events, so whichever task logs never waits
@@ -284,8 +287,12 @@ static void handle_command(uds_wire_frame_t *frame)
         result = n == 8 ? radio_start_nifi(p[0], p + 2, p[1]) : ESP_ERR_INVALID_SIZE;
         break;
     case UDS_CMD_NIFI_HOST:
-        /* {channel, flags, mac[6], beacon_interval_tu:u16}: the board as a DS host (nifi_host.h). */
-        result = n == 10 ? radio_start_nifi_host(p[0], p + 2, p[1], (uint16_t)(p[8] | (p[9] << 8))) : ESP_ERR_INVALID_SIZE;
+        /* {channel, flags, mac[6], beacon_interval_tu:u16}, then optionally two reserved bytes and {beacon_mode} or {beacon_mode,
+         * cmd_offset_us:u16}: the board as a DS host (nifi_host.h, uds_wire.h). */
+        result = n == 10 || n == 12 || n == 13 || n == 15
+                     ? radio_start_nifi_host(p[0], p + 2, p[1], (uint16_t)(p[8] | (p[9] << 8)), n >= 13 ? p[12] : 0,
+                                             n == 15 ? (uint16_t)(p[13] | (p[14] << 8)) : 0)
+                     : ESP_ERR_INVALID_SIZE;
         break;
     case UDS_CMD_NIFI_POLL:
         result = nifi_host_poll(p, n);
@@ -366,9 +373,8 @@ void app_main(void)
     s_write_lock = xSemaphoreCreateMutex();
     s_rx_ring = xRingbufferCreate(RX_RING_BYTES, RINGBUF_TYPE_NOSPLIT);
     s_encoded = malloc(UDS_WIRE_MAX_ENCODED);
-    s_event_item = malloc(1 + UDS_WIRE_MAX_PAYLOAD);
     uds_wire_decoder_t *decoder = malloc(sizeof(*decoder));
-    configASSERT(s_write_lock && s_rx_ring && s_encoded && s_event_item && decoder);
+    configASSERT(s_write_lock && s_rx_ring && s_encoded && decoder);
 
     bridge_transport_open(CONFIG_UDS_HOST_RX_BUFFER, CONFIG_UDS_HOST_TX_BUFFER);
 

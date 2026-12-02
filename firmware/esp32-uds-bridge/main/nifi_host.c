@@ -10,7 +10,10 @@
 
 #define MAX_PAYLOAD 512
 #define POLL_HEADER 15 /* interval, reply_time, client_mask, duration, ack_mode, ack_delay, ack_count */
-#define DONE_WAIT_US 3000
+/* How long a frame may take to go out. A Gen 5 CMD (454 bytes) takes about 2.5 ms, and more on a busy channel: with 3 ms here 8-21%
+ * of the CMDs were given up on while still going out, their MP ACK was sent over them, and the DS's late reply was then taken as the
+ * answer to the next CMD, which the DS had not had yet: that data was lost and both games waited for each other for good. */
+#define DONE_WAIT_US 20000
 #define NOTIFY_TICK 0x01
 #define NOTIFY_DONE 0x02
 #define NOTIFY_CMD 0x04
@@ -172,6 +175,8 @@ static bool cmd_once(void)
     s_cmd_head = (s_cmd_head + 1) % CMD_QUEUE;
     --s_cmd_count_queued;
     taskEXIT_CRITICAL(&s_lock);
+    if (mode & UDS_NIFI_ACK_AT_VBLANK) radio_wait_vblank(); /* TSF mode: on the DS's frame */
+    mode &= (uint8_t)~UDS_NIFI_ACK_AT_VBLANK;
     const uint16_t mask = n >= 28 ? le16(s_frame + 26) : 0;
     exchange(n, mask, mode, delay, count, (uint16_t)(((le16(s_frame + 22) >> 4) + 1) & 0x0FFF));
     return true;
@@ -250,7 +255,7 @@ esp_err_t nifi_host_poll(const uint8_t *p, size_t length)
 esp_err_t nifi_host_cmd(const uint8_t *p, size_t length)
 {
     if (length < CMD_HEADER + 28 || length - CMD_HEADER > sizeof(s_cmds[0].frame)) return ESP_ERR_INVALID_SIZE;
-    if ((p[0] & ~UDS_NIFI_ACK_OPTIMISTIC) > UDS_NIFI_ACK_REPLY) return ESP_ERR_INVALID_ARG;
+    if ((p[0] & ~(UDS_NIFI_ACK_OPTIMISTIC | UDS_NIFI_ACK_AT_VBLANK)) > UDS_NIFI_ACK_REPLY) return ESP_ERR_INVALID_ARG;
     if (!radio_running()) return ESP_ERR_INVALID_STATE;
     taskENTER_CRITICAL(&s_lock);
     if (s_cmd_count_queued == CMD_QUEUE) {

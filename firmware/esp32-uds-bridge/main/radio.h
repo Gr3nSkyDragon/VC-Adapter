@@ -38,7 +38,15 @@ esp_err_t radio_start(uint8_t channel, const uint8_t mac[6], bool decoy_hw_mac);
 esp_err_t radio_start_nifi(uint8_t channel, const uint8_t mac[6], uint8_t flags);
 /* The DS host mode (nifi_host.h): NiFi mode, plus SET_BEACON's template every beacon_interval_tu. `flags`: UDS_NIFI_START_* and
  * UDS_NIFI_HOST_DECOY. */
-esp_err_t radio_start_nifi_host(uint8_t channel, const uint8_t mac[6], uint8_t flags, uint16_t beacon_interval_tu);
+esp_err_t radio_start_nifi_host(uint8_t channel, const uint8_t mac[6], uint8_t flags, uint16_t beacon_interval_tu, uint8_t beacon_mode,
+                                uint16_t cmd_offset_us);
+/* TSF mode (uds_wire.h, NIFI_HOST's beacon_mode): the radio's TSF counter (the chosen one, or `index`), whether TSF mode is on,
+ * and a wait until the CMD point of its next vblank (at once when already within the window after it; nothing outside TSF
+ * mode). */
+uint64_t radio_tsf(void);
+uint64_t radio_tsf_counter(uint8_t index);
+bool radio_tsf_mode(void);
+void radio_wait_vblank(void);
 /* NiFi mode: one frame at 2 Mbps, short preamble. */
 esp_err_t radio_tx_nifi(const uint8_t *mpdu, size_t length);
 /* The MAC the radio was started with (the board's own, or the DS host's). */
