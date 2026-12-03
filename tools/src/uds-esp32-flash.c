@@ -89,6 +89,30 @@ static void _copyText(char* out, size_t capacity, const uint8_t* field, size_t l
 #define PARTITION_TABLE 0x8000
 #define APP_DESC 0x20 // esp_app_desc_t, after the image header (24 bytes) and the first segment's header (8)
 #define APP_DESC_MAGIC 0xABCD5432u
+#define BOOTLOADER_LATE 0x1000 // the classic ESP32's and the S2's ROM look for the bootloader here; the other chips' at 0
+
+// esptool's targets/*.py.
+static const struct UDSFlashChip kChips[] = {
+	{UDS_FLASH_CHIP_ESP32, "ESP32", "esp32", false, 0, 0, 0, 0, 0, 0},
+	{UDS_FLASH_CHIP_ESP32C3, "ESP32-C3", "esp32c3", true, 0x60008090u, 0x600080A8u, 0x600080ACu, 1u << 31, 0x600080B0u, 0x8F1D312Au},
+	{UDS_FLASH_CHIP_ESP32S3, "ESP32-S3", "esp32s3", true, 0x60008098u, 0x600080B0u, 0x600080B4u, 1u << 31, 0x600080B8u, 0x8F1D312Au},
+	{UDS_FLASH_CHIP_ESP32C6, "ESP32-C6", "esp32c6", true, 0x600B1C00u, 0x600B1C18u, 0x600B1C1Cu, 1u << 18, 0x600B1C20u, 0x50D83AA1u},
+};
+
+const struct UDSFlashChip* udsFlashChip(unsigned id) {
+	size_t i;
+	for (i = 0; i < sizeof(kChips) / sizeof(kChips[0]); ++i) {
+		if (kChips[i].id == id) {
+			return &kChips[i];
+		}
+	}
+	return NULL;
+}
+
+const char* udsFlashChipName(unsigned id) {
+	const struct UDSFlashChip* chip = udsFlashChip(id);
+	return chip ? chip->name : id == UDS_FLASH_CHIP_ESP32S2 ? "ESP32-S2" : "another chip";
+}
 
 static bool _why(char* why, size_t capacity, const char* text) {
 	if (why && capacity) {
@@ -99,21 +123,32 @@ static bool _why(char* why, size_t capacity, const char* text) {
 
 bool udsFlashCheckImage(const uint8_t* image, size_t size, struct UDSFlashImageInfo* info, char* why, size_t whyCapacity) {
 	memset(info, 0, sizeof(*info));
-	if (size < 24 || image[0] != IMAGE_MAGIC) {
+	// The bootloader is at 0, or, after a gap of FF, at 0x1000.
+	size_t boot = 0;
+	if (size >= BOOTLOADER_LATE + 24 && image[0] == 0xFF && image[BOOTLOADER_LATE] == IMAGE_MAGIC) {
+		boot = BOOTLOADER_LATE;
+	}
+	if (size < boot + 24 || image[boot] != IMAGE_MAGIC) {
 		return _why(why, whyCapacity, "this is not an ESP32 firmware image");
 	}
-	unsigned chip = image[12] | (image[13] << 8);
-	if (chip != UDS_FLASH_CHIP_ESP32S3) {
+	info->chip = image[boot + 12] | (image[boot + 13] << 8);
+	if (info->chip == UDS_FLASH_CHIP_ESP32S2) {
+		return _why(why, whyCapacity, "this image is for the ESP32-S2, which this program cannot flash: use PokeUDS's Board page or esptool");
+	}
+	if (!udsFlashChip(info->chip)) {
 		char text[160];
-		snprintf(text, sizeof(text), "this image is built for another chip (id %u); the board is an ESP32-S3 (id %u)", chip, UDS_FLASH_CHIP_ESP32S3);
+		snprintf(text, sizeof(text), "this image is built for another chip (id %u)", info->chip);
 		return _why(why, whyCapacity, text);
 	}
 	if (size < PARTITION_TABLE + 32 || image[PARTITION_TABLE] != 0xAA || image[PARTITION_TABLE + 1] != 0x50) {
 		return _why(why, whyCapacity, "this is the app on its own (as in a build folder), not a release image: use the merged "
-		                              "esp32-uds-bridge-2.1-<uds, ldn or aio>-esp32s3.bin, which also holds the bootloader and the partition table");
+		                              "esp32-uds-bridge-2.1-<uds, ldn or aio>-<chip>.bin, which also holds the bootloader and the partition table");
+	}
+	if ((boot != 0) != (info->chip == UDS_FLASH_CHIP_ESP32)) {
+		return _why(why, whyCapacity, "the bootloader is not where this chip looks for it");
 	}
 	static const size_t kSizes[] = {1, 2, 4, 8, 16, 32, 64, 128};
-	unsigned sizeCode = image[3] >> 4;
+	unsigned sizeCode = image[boot + 3] >> 4;
 	if (sizeCode >= sizeof(kSizes) / sizeof(kSizes[0])) {
 		return _why(why, whyCapacity, "the bootloader header names an unknown flash size");
 	}
@@ -339,16 +374,43 @@ static bool _writeReg(struct Loader* loader, uint32_t address, uint32_t value) {
 	return _command(loader, UDS_FLASH_WRITE_REG, data, sizeof(data), 0, COMMAND_MS, 0, NULL, NULL, 0);
 }
 
-// esptool's ESP32S3ROM.disable_watchdogs. Over the native USB port the reset into the ROM loader does not stop the RTC watchdog or
+// esptool's disable_watchdogs (the S3, C3 and C6). Over the native USB port the reset into the ROM loader does not stop the RTC watchdog or
 // the super watchdog: one a crashing app left running (its panic handler arms the RTC watchdog) resets the chip partway through the
 // write, and the port goes with it. The RTC watchdog is turned off and the super watchdog set to feed itself, each register behind
 // its write-protect key.
-static bool _disableWatchdogs(struct Loader* loader) {
+static bool _disableWatchdogs(struct Loader* loader, const struct UDSFlashChip* chip) {
 	uint32_t swd = 0;
-	return _writeReg(loader, UDS_FLASH_RTC_WDT_PROTECT, UDS_FLASH_RTC_WDT_KEY) && _writeReg(loader, UDS_FLASH_RTC_WDT_CONFIG0, 0) &&
-	       _writeReg(loader, UDS_FLASH_RTC_WDT_PROTECT, 0) && _writeReg(loader, UDS_FLASH_SWD_PROTECT, UDS_FLASH_SWD_KEY) &&
-	       _readReg(loader, UDS_FLASH_SWD_CONF, &swd) && _writeReg(loader, UDS_FLASH_SWD_CONF, swd | UDS_FLASH_SWD_AUTO_FEED) &&
-	       _writeReg(loader, UDS_FLASH_SWD_PROTECT, 0);
+	return _writeReg(loader, chip->wdtProtect, UDS_FLASH_RTC_WDT_KEY) && _writeReg(loader, chip->wdtConfig0, 0) &&
+	       _writeReg(loader, chip->wdtProtect, 0) && _writeReg(loader, chip->swdProtect, chip->swdKey) &&
+	       _readReg(loader, chip->swdConf, &swd) && _writeReg(loader, chip->swdConf, swd | chip->swdAutoFeed) &&
+	       _writeReg(loader, chip->swdProtect, 0);
+}
+
+// Which chip the ROM loader is running on: by its magic number, or, for the chips whose magic number varies with the revision (the C3
+// and C6), by the chip id in GET_SECURITY_INFO (flags:4, count:1, purposes:7, chip id:4, version:4). In that order, since the older
+// chips do not know the command.
+static bool _detectChip(struct Loader* loader, unsigned* id) {
+	uint32_t magic = 0;
+	if (!_readReg(loader, UDS_FLASH_MAGIC_REG, &magic)) {
+		return false;
+	}
+	switch (magic) {
+	case UDS_FLASH_MAGIC_ESP32:
+		*id = UDS_FLASH_CHIP_ESP32;
+		return true;
+	case UDS_FLASH_MAGIC_ESP32S2:
+		*id = UDS_FLASH_CHIP_ESP32S2;
+		return true;
+	case UDS_FLASH_MAGIC_ESP32S3:
+		*id = UDS_FLASH_CHIP_ESP32S3;
+		return true;
+	}
+	uint8_t info[24];
+	if (!_command(loader, UDS_FLASH_SECURITY_INFO, NULL, 0, 0, COMMAND_MS, 20, NULL, info, sizeof(info))) {
+		return _fail(loader, "the board's chip is not one this program knows (its magic number is %08X)", (unsigned) magic);
+	}
+	*id = (unsigned) _get32(&info[12]);
+	return true;
 }
 
 static bool _sync(struct Loader* loader) {
@@ -391,7 +453,7 @@ static void _pause(struct Loader* loader, unsigned ms) {
 	loader->port->sleepMs(loader->port->context, ms);
 }
 
-// esptool's USBJTAGSerialReset: the S3's USB Serial/JTAG peripheral turns these DTR/RTS changes into "reset, with GPIO0 low".
+// esptool's USBJTAGSerialReset: the S3's, C3's and C6's USB Serial/JTAG peripheral turns these DTR/RTS changes into "reset, with GPIO0 low".
 static void _resetUsbJtag(struct Loader* loader) {
 	_setRts(loader, false);
 	_setDtr(loader, false); // idle
@@ -490,8 +552,11 @@ bool udsFlashWriteImage(const struct UDSFlashPort* port, const struct UDSFlashHa
 	bool ok = false;
 	struct UDSFlashImageInfo info;
 	uint8_t data[16 + UDS_FLASH_BLOCK];
-	uint32_t value = 0;
+	unsigned chipId = UDS_FLASH_CHIP_UNKNOWN;
 
+	if (options && options->boardChip) {
+		*options->boardChip = UDS_FLASH_CHIP_UNKNOWN;
+	}
 	if (!udsFlashCheckImage(image, size, &info, error, errorCapacity)) {
 		goto done;
 	}
@@ -499,16 +564,19 @@ bool udsFlashWriteImage(const struct UDSFlashPort* port, const struct UDSFlashHa
 	if (!_enterLoader(loader, options)) {
 		goto done;
 	}
-	_put32(data, UDS_FLASH_MAGIC_REG);
-	if (!_command(loader, UDS_FLASH_READ_REG, data, 4, 0, COMMAND_MS, 0, &value, NULL, 0)) {
+	if (!_detectChip(loader, &chipId)) {
 		goto done;
 	}
-	if (value != UDS_FLASH_CHIP_ESP32S3) {
-		_fail(loader, "the board is not an ESP32-S3 (its chip magic is %08X); this firmware is for the S3 only", (unsigned) value);
+	if (options && options->boardChip) {
+		*options->boardChip = chipId;
+	}
+	if (chipId != info.chip) {
+		_fail(loader, "the board's chip is %s (id %u), but this image is for the %s", udsFlashChipName(chipId), chipId, udsFlashChipName(info.chip));
 		goto done;
 	}
-	_log(loader, "Found an ESP32-S3");
-	if (options && options->usbJtag && !_disableWatchdogs(loader)) {
+	const struct UDSFlashChip* chip = udsFlashChip(chipId); // not NULL: udsFlashCheckImage takes only these chips' images
+	_log(loader, "Found an %s", chip->name);
+	if (options && options->usbJtag && chip->wdtConfig0 && !_disableWatchdogs(loader, chip)) {
 		goto done;
 	}
 
@@ -531,9 +599,9 @@ bool udsFlashWriteImage(const struct UDSFlashPort* port, const struct UDSFlashHa
 	_put32(&data[4], blocks);
 	_put32(&data[8], UDS_FLASH_BLOCK);
 	_put32(&data[12], 0); // offset
-	_put32(&data[16], 0); // not encrypted (the S3's ROM loader takes this fifth word)
+	_put32(&data[16], 0); // not encrypted (the classic ESP32's ROM loader does not take this fifth word)
 	_log(loader, "Erasing %u KB of flash (a few seconds)", (unsigned) ((size + 1023) / 1024));
-	if (!_command(loader, UDS_FLASH_BEGIN, data, 20, 0, ERASE_MS, 0, NULL, NULL, 0)) {
+	if (!_command(loader, UDS_FLASH_BEGIN, data, chip->longBegin ? 20 : 16, 0, ERASE_MS, 0, NULL, NULL, 0)) {
 		goto done;
 	}
 

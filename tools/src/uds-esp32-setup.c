@@ -3,7 +3,7 @@
  * Licensed under the GNU General Public License, version 3 or any later version. See LICENSE at the top of this repository. */
 
 /*
- * uds-esp32-setup: sets up an ESP32-S3 board for Game Boy Virtual Console trades with a 3DS, with no Python, ESP-IDF or mGBA. It
+ * uds-esp32-setup: sets up an ESP32-S3, C3, C6 or classic ESP32 board for Azahar, PokeUDS, melonDS_Nifi or mGBA-LDN, with no Python or ESP-IDF. It
  * flashes a release image of the esp32-uds-bridge firmware (uds-esp32-flash.c), then stores the keys the board needs: the 3DS UDS key
  * from the user's aes_keys.txt (the same request as uds-esp32-probe --store-key), and the four Switch keys from their prod.keys that
  * GB-Link Switch LDN's side of the merged firmware reads. Only those 16-byte keys leave the PC, and they are never shown or logged.
@@ -20,8 +20,9 @@
  * mGBA-LDN; 2.0 called this line uds, 1.8 the GB-Link build); and 2.1-aio (was 1.9, the VC-Adapter board build: the 3DS side for
  * Game Boy games, the Switch side for GBA games), for a board wired to the console's link port. The "Build for" choice picks the
  * newest image of that line next to this program; an image's line is read from its version (2.1-uds, 2.1-ldn, 2.0-uds = ldn, 1.9-vcadapter...), and an image from before
- * the split counts as the ldn line. This tool flashes ESP32-S3 boards only; the images for the classic ESP32, C3 and C6 (alpha) need
- * esptool or PokeUDS.
+ * the split counts as the ldn line. Each chip has its own image of a line. The chip is only known once the board answers, so the tool
+ * then takes the image of that line for that chip from beside the chosen one (the release folder holds them all). The ESP32-S2 (uds
+ * line only) is not flashed here: PokeUDS's Board page or esptool.
  *
  * Windows only (Win32, no other dependencies). Build target: uds-esp32-setup.
  */
@@ -218,7 +219,7 @@ static bool _openBoard(struct UDSEsp32* esp, const char* port, unsigned timeoutM
 
 // Whether the board's Switch side answers on `port`: GB-Link Switch LDN's text console replies to LDN_INFO with a line of its own.
 static bool _switchSideAnswers(const char* portName, unsigned timeoutMs) {
-	struct Esp32Serial* port = Esp32SerialOpen(portName, 115200);
+	struct Esp32Serial* port = Esp32SerialOpen(portName, 921600); // the classic ESP32's UART; native USB ignores it
 	if (!port) {
 		return false;
 	}
@@ -268,6 +269,30 @@ static bool _startInSwitchMode(const char* portName) {
 		Sleep(500);
 	} while (GetTickCount64() - start < 20000);
 	return false;
+}
+
+// The same line's image for another chip, beside `path`: "...-2.1-ldn-esp32s3.bin" gives "...-2.1-ldn-esp32c3.bin". False if the name
+// is not a release image's or there is no such file.
+static bool _imageForChip(const char* path, const char* tag, char* out, size_t capacity) {
+	const char* name = strrchr(path, '\\');
+	name = name ? name + 1 : path;
+	const char* last = NULL;
+	const char* at;
+	for (at = strstr(name, "-esp32"); at; at = strstr(at + 1, "-esp32")) {
+		last = at;
+	}
+	if (!last) {
+		return false;
+	}
+	const char* end = last + 6;
+	while ((*end >= 'a' && *end <= 'z') || (*end >= '0' && *end <= '9')) {
+		++end;
+	}
+	if (_stricmp(end, ".bin")) {
+		return false;
+	}
+	int length = snprintf(out, capacity, "%.*s-%s.bin", (int) (last - path), path, tag);
+	return length > 0 && (size_t) length < capacity && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
 }
 
 static DWORD WINAPI _work(LPVOID param) {
@@ -325,12 +350,39 @@ static DWORD WINAPI _work(LPVOID param) {
 			goto done;
 		}
 		struct UDSFlashHandlers handlers = {NULL, _flashLog, _flashProgress};
-		struct UDSFlashOptions options = {job->usbJtag};
+		unsigned boardChip = UDS_FLASH_CHIP_UNKNOWN;
+		struct UDSFlashOptions options = {job->usbJtag, &boardChip};
 		bool flashed = udsFlashWriteImage(port, &handlers, &options, image, size, error, sizeof(error));
+		// Another chip than the image's: nothing was erased. The same line's image for that chip, if it is beside this one.
+		const struct UDSFlashChip* chip = boardChip == info.chip ? NULL : udsFlashChip(boardChip);
+		bool wrongChip = !flashed && boardChip != UDS_FLASH_CHIP_UNKNOWN && boardChip != info.chip;
+		if (wrongChip && chip) {
+			char other[MAX_PATH];
+			struct UDSFlashImageInfo otherInfo;
+			char why[300];
+			size_t otherSize = 0;
+			uint8_t* otherImage = _imageForChip(job->firmware, chip->tag, other, sizeof(other)) ? _readFile(other, &otherSize) : NULL;
+			if (otherImage && udsFlashCheckImage(otherImage, otherSize, &otherInfo, why, sizeof(why)) && otherInfo.chip == boardChip &&
+			    _imageBuild(&otherInfo) == _imageBuild(&info) && !strcmp(otherInfo.version, info.version)) {
+				_log("The board is an %s: using %s", chip->name, strrchr(other, '\\') ? strrchr(other, '\\') + 1 : other);
+				free(image);
+				image = otherImage;
+				size = otherSize;
+				wrongChip = false;
+				flashed = udsFlashWriteImage(port, &handlers, &options, image, size, error, sizeof(error));
+			} else {
+				free(otherImage);
+			}
+		}
+		if (wrongChip) {
+			udsFlashRestart(port, &options); // out of its download mode, back into the firmware it has
+		}
 		udsFlashClosePort(port);
 		if (!flashed) {
 			_log("Flashing failed: %s", error);
-			summary = "Flashing failed (see the log).";
+			summary = wrongChip ? "That firmware file is for another chip than the board's, and there is no matching file beside it (see the "
+			                      "log). Nothing was changed on the board."
+			                    : "Flashing failed (see the log).";
 			goto done;
 		}
 		_log("Waiting for the new firmware to start");
@@ -473,7 +525,7 @@ static void _refreshPorts(void) {
 		}
 	}
 	if (!sPortCount) {
-		SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM) "No board found: plug it in by its native USB port");
+		SendMessageA(combo, CB_ADDSTRING, 0, (LPARAM) "No board found: plug it in (S3, C3, C6: the native USB port)");
 	}
 	SendMessageA(combo, CB_SETCURSEL, pick, 0);
 }
@@ -492,8 +544,16 @@ static void _showFirmwareInfo(void) {
 		} else if (!udsFlashCheckImage(image, size, &info, why, sizeof(why))) {
 			snprintf(text, sizeof(text), "%s", why);
 		} else {
-			snprintf(text, sizeof(text), "%s %s, %s, built %s %s", info.project[0] ? info.project : "firmware", info.version,
-			         _buildName(_imageBuild(&info)), info.date, info.time);
+			// With the other chips' images beside it, the one for the board's chip is used (_work): say so rather than name this one's.
+			static const unsigned kIds[] = {UDS_FLASH_CHIP_ESP32, UDS_FLASH_CHIP_ESP32C3, UDS_FLASH_CHIP_ESP32S3, UDS_FLASH_CHIP_ESP32C6};
+			bool others = false;
+			size_t i;
+			for (i = 0; i < sizeof(kIds) / sizeof(kIds[0]); ++i) {
+				char other[MAX_PATH];
+				others = others || (kIds[i] != info.chip && _imageForChip(path, udsFlashChip(kIds[i])->tag, other, sizeof(other)));
+			}
+			snprintf(text, sizeof(text), "%s, %s, built %s, %s", info.version, _buildName(_imageBuild(&info)), info.date,
+			         others ? "for the board's chip (matched on Start)" : udsFlashChipName(info.chip));
 		}
 		free(image);
 	}
@@ -595,9 +655,9 @@ static void _start(void) {
 	int current = (int) SendMessageA(_item(ID_PORT_COMBO), CB_GETCURSEL, 0, 0);
 	const char* problem = NULL;
 	if (current < 0 || (size_t) current >= sPortCount) {
-		problem = "No board is selected. Plug the board in by its native USB port and press Refresh.";
+		problem = "No board is selected. Plug the board in (a board with two USB ports, by the one marked USB) and press Refresh.";
 	} else if (job->flash && !job->firmware[0]) {
-		problem = "Choose the firmware file (esp32-uds-bridge-2.1-<uds, ldn or aio>-esp32s3.bin).";
+		problem = "Choose the firmware file (esp32-uds-bridge-2.1-<uds, ldn or aio>-<chip>.bin).";
 	} else if (job->key && !job->keys[0]) {
 		problem = "Choose your aes_keys.txt, or untick \"Store the 3DS key\" (melonDS_Nifi needs no key; 3DS trades do).";
 	} else if (job->switchKeys && !job->prodKeys[0]) {
@@ -648,8 +708,11 @@ static HWND _control(const char* cls, const char* text, DWORD style, int id, int
 // (esp32-uds-bridge-2.1-uds-esp32s3.bin), then the older names. 2.0's uds image had both sides, so it counts as the ldn line, and so do
 // images from before the split (esp32-uds-bridge-fw1.7-esp32s3.bin).
 static void _defaultFirmware(enum Build build, char* out, size_t capacity) {
-	static const char* const kUds[] = {"esp32-uds-bridge-*-uds-esp32s3.bin"};
-	static const char* const kLdn[] = {"esp32-uds-bridge-*-ldn-esp32s3.bin", "esp32-uds-bridge-2.0-uds-esp32s3.bin",
+	// Any chip's image will do: the one for the board's chip is taken from beside it (_work).
+	static const char* const kUds[] = {"esp32-uds-bridge-*-uds-esp32s3.bin", "esp32-uds-bridge-*-uds-esp32.bin",
+	                                   "esp32-uds-bridge-*-uds-esp32c?.bin"};
+	static const char* const kLdn[] = {"esp32-uds-bridge-*-ldn-esp32s3.bin", "esp32-uds-bridge-*-ldn-esp32.bin",
+	                                   "esp32-uds-bridge-*-ldn-esp32c?.bin", "esp32-uds-bridge-2.0-uds-esp32s3.bin",
 	                                   "esp32-uds-bridge-fw*-esp32s3-gblink.bin", "esp32-uds-bridge-fw*-esp32s3.bin"};
 	static const char* const kVcAdapter[] = {"esp32-uds-bridge-*-aio-esp32s3.bin", "esp32-uds-bridge-fw*-esp32s3-vcadapter.bin"};
 	static const char kOldUds[] = "esp32-uds-bridge-2.0-uds-"; // matches kUds' pattern, but is the ldn line
@@ -685,6 +748,11 @@ static void _defaultFirmware(enum Build build, char* out, size_t capacity) {
 			}
 		} while (FindNextFileA(find, &found));
 		FindClose(find);
+	}
+	// The S3's image of that version stands for all the chips'.
+	char s3[MAX_PATH];
+	if (out[0] && _imageForChip(out, "esp32s3", s3, sizeof(s3))) {
+		snprintf(out, capacity, "%s", s3);
 	}
 }
 

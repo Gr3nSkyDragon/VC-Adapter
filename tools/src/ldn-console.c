@@ -53,7 +53,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "No board found. Give its port: ldn-console COMx\n");
 		return 1;
 	}
-	struct Esp32Serial* port = Esp32SerialOpen(name, 115200);
+	struct Esp32Serial* port = Esp32SerialOpen(name, 921600); // the classic ESP32's UART; native USB ignores it
 	if (!port) {
 		fprintf(stderr, "Cannot open %s. Close mGBA, Azahar, the setup tool or any serial monitor using it.\n", name);
 		return 1;

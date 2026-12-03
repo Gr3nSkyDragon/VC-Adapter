@@ -9,24 +9,37 @@
 CXX_GUARD_START
 
 /*
- * Writes a firmware image to an ESP32-S3 through the chip's own ROM loader (the serial protocol Espressif documents for esptool), so
- * that uds-esp32-setup can install Azahar's esp32-uds-bridge firmware without Python or ESP-IDF.
+ * Writes a firmware image to an ESP32-S3, ESP32-C3, ESP32-C6 or classic ESP32 through the chip's own ROM loader (the serial protocol
+ * Espressif documents for esptool), so that uds-esp32-setup can install the esp32-uds-bridge firmware without Python or ESP-IDF. The
+ * per-chip values are esptool's. An ESP32-S2 image is refused: that chip's download mode has to be entered and left by hand, on
+ * another USB port than the firmware's (PokeUDS and esptool flash it).
  *
  * The image is a release file of that firmware: bootloader, partition table and app merged into one file written at offset 0
- * (esp32-uds-bridge-fw<version>-esp32s3.bin, made by its package-release-bin.ps1). It is written whole, gaps included, so the key
- * store in between is erased; the setup tool stores the key again afterwards.
+ * (esp32-uds-bridge-<version>-<line>-<chip>.bin, made by its package-release-bin.ps1). It is written whole, gaps included, so the key
+ * store in between is erased; the setup tool stores the key again afterwards. The image's chip and the board's must be the same: that
+ * is checked before anything is erased.
  *
- * The steps are esptool's with --no-stub: reset the chip into its download mode (DTR/RTS, the sequence for the S3's native USB port or
- * for a USB-to-UART bridge), SYNC, read the chip's magic number, SPI_ATTACH, SPI_SET_PARAMS, FLASH_BEGIN (which erases), FLASH_DATA in
+ * The steps are esptool's with --no-stub: reset the chip into its download mode (DTR/RTS, the sequence for a native USB port or
+ * for a USB-to-UART bridge), SYNC, find out which chip it is, SPI_ATTACH, SPI_SET_PARAMS, FLASH_BEGIN (which erases), FLASH_DATA in
  * 1 KB blocks, SPI_FLASH_MD5 to compare with the file, and a hard reset into the new firmware.
  *
  * The serial port is a small table, so the unit test (uds-esp32-flash-test) can stand in for the chip; udsFlashOpenPort is the
  * Windows COM port.
  */
 
-#define UDS_FLASH_CHIP_ESP32S3 9 // the image header's chip id, and the S3's CHIP_DETECT_MAGIC value
+// The image header's chip ids (esptool's IMAGE_CHIP_ID).
+#define UDS_FLASH_CHIP_ESP32 0
+#define UDS_FLASH_CHIP_ESP32S2 2
+#define UDS_FLASH_CHIP_ESP32C3 5
+#define UDS_FLASH_CHIP_ESP32S3 9
+#define UDS_FLASH_CHIP_ESP32C6 13
+#define UDS_FLASH_CHIP_UNKNOWN 0xFFFFu
 #define UDS_FLASH_BLOCK 0x400 // FLASH_DATA block size of the ROM loader
-#define UDS_FLASH_MAGIC_REG 0x40001000u // CHIP_DETECT_MAGIC_REG
+// CHIP_DETECT_MAGIC_REG: tells these three apart. The newer chips (the C3 and C6) say which they are in GET_SECURITY_INFO instead.
+#define UDS_FLASH_MAGIC_REG 0x40001000u
+#define UDS_FLASH_MAGIC_ESP32 0x00F01D83u
+#define UDS_FLASH_MAGIC_ESP32S2 0x000007C6u
+#define UDS_FLASH_MAGIC_ESP32S3 0x00000009u
 
 enum UDSFlashCommand {
 	UDS_FLASH_BEGIN = 0x02,
@@ -38,16 +51,30 @@ enum UDSFlashCommand {
 	UDS_FLASH_SPI_SET_PARAMS = 0x0B,
 	UDS_FLASH_SPI_ATTACH = 0x0D,
 	UDS_FLASH_SPI_MD5 = 0x13,
+	UDS_FLASH_SECURITY_INFO = 0x14,
 };
 
-// The ESP32-S3's RTC watchdog and super watchdog (RTC_CNTL), as esptool's ESP32S3ROM disables them over the native USB port.
-#define UDS_FLASH_RTC_WDT_CONFIG0 0x60008098u
-#define UDS_FLASH_RTC_WDT_PROTECT 0x600080B0u
-#define UDS_FLASH_RTC_WDT_KEY 0x50D83AA1u
-#define UDS_FLASH_SWD_CONF 0x600080B4u
-#define UDS_FLASH_SWD_AUTO_FEED (1u << 31)
-#define UDS_FLASH_SWD_PROTECT 0x600080B8u
-#define UDS_FLASH_SWD_KEY 0x8F1D312Au
+#define UDS_FLASH_RTC_WDT_KEY 0x50D83AA1u // unlocks the RTC watchdog's registers, on every chip here
+
+// What differs between the chips.
+struct UDSFlashChip {
+	unsigned id; // UDS_FLASH_CHIP_*
+	const char* name; // "ESP32-C3"
+	const char* tag; // in a release image's file name: "esp32c3"
+	bool longBegin; // FLASH_BEGIN takes a fifth word (not encrypted); the classic ESP32's takes four
+	// The RTC watchdog and the super watchdog, which a reset over a native USB port leaves running. All 0 on the classic ESP32, which
+	// has no native USB port.
+	uint32_t wdtConfig0;
+	uint32_t wdtProtect;
+	uint32_t swdConf;
+	uint32_t swdAutoFeed;
+	uint32_t swdProtect;
+	uint32_t swdKey;
+};
+// NULL for a chip this cannot flash (the S2 included).
+const struct UDSFlashChip* udsFlashChip(unsigned id);
+// Any known chip's name, or "another chip".
+const char* udsFlashChipName(unsigned id);
 
 struct UDSFlashPort {
 	void* context;
@@ -70,6 +97,7 @@ struct UDSFlashHandlers {
 
 // What an image file holds, from its headers. udsFlashCheckImage fills it and says what is wrong with an unusable file.
 struct UDSFlashImageInfo {
+	unsigned chip; // UDS_FLASH_CHIP_*
 	size_t flashSize; // from the bootloader header
 	size_t appOffset; // the factory (or first) app partition
 	char project[33]; // the app's esp_app_desc_t
@@ -80,7 +108,8 @@ struct UDSFlashImageInfo {
 bool udsFlashCheckImage(const uint8_t* image, size_t size, struct UDSFlashImageInfo* info, char* why, size_t whyCapacity);
 
 struct UDSFlashOptions {
-	bool usbJtag; // the S3's native USB port (Espressif's VID 303A); otherwise a USB-to-UART bridge with the classic auto-reset wiring
+	bool usbJtag; // a native USB port (Espressif's VID 303A); otherwise a USB-to-UART bridge with the classic auto-reset wiring
+	unsigned* boardChip; // if not NULL: the chip the board turned out to have, UDS_FLASH_CHIP_UNKNOWN until that is known
 };
 
 // Writes the whole image at offset 0 and restarts the chip into it. False with the reason in `error` (the board then still runs its

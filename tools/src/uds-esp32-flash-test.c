@@ -3,7 +3,7 @@
  * Licensed under the GNU General Public License, version 3 or any later version. See LICENSE at the top of this repository. */
 
 /*
- * Test of uds-esp32-flash.c, no hardware needed. A simulated ESP32-S3 stands in for the board: its USB Serial/JTAG reset logic (the
+ * Test of uds-esp32-flash.c, no hardware needed. A simulated board stands in (an ESP32-S3, or the C3, C6 or classic ESP32): its USB Serial/JTAG reset logic (the
  * chip restarts when RTS is released after RTS high with DTR low, into download mode if DTR high with RTS low was seen first), and its
  * ROM loader (SLIP, SYNC answered several times, the commands the flasher uses with their sizes and checksums, an erase that only
  * covers the region, MD5 as 32 hex digits, four status bytes). By default the lines behave as through Windows' usbser.sys, which
@@ -49,6 +49,9 @@ struct Sim {
 	unsigned restarts;
 	unsigned reopens;
 	uint32_t magic;
+	unsigned chip; // UDS_FLASH_CHIP_*: the registers, the FLASH_BEGIN size and the answer to GET_SECURITY_INFO
+	bool enRising; // let go of, not up yet (uartBridge)
+	bool uartBridge; // a USB-to-UART bridge and two transistors, not a native USB port
 
 	uint8_t out[1 << 16]; // to the host
 	size_t outLength;
@@ -72,28 +75,25 @@ struct Sim {
 	bool swdRunning; // the super watchdog needs feeding (SWD_AUTO_FEED off)
 	bool ignoreWatchdogWrites; // for the test that the simulated reset happens at all
 	unsigned watchdogResets;
+	unsigned strayWrites; // register writes to anything but this chip's watchdogs
 };
 
 static void _restart(struct Sim* sim);
 
 static bool _watchdogRunning(const struct Sim* sim) {
-	return (sim->rtcWdtConfig0 & (1u << 31)) || (sim->swdRunning && !(sim->swdConf & UDS_FLASH_SWD_AUTO_FEED));
+	const struct UDSFlashChip* chip = udsFlashChip(sim->chip);
+	return (sim->rtcWdtConfig0 & (1u << 31)) || (sim->swdRunning && !(sim->swdConf & chip->swdAutoFeed));
 }
 
 static uint32_t _readSimReg(const struct Sim* sim, uint32_t address) {
-	switch (address) {
-	case UDS_FLASH_MAGIC_REG:
-		return sim->magic;
-	case UDS_FLASH_RTC_WDT_CONFIG0:
-		return sim->rtcWdtConfig0;
-	case UDS_FLASH_RTC_WDT_PROTECT:
-		return sim->rtcWdtProtect;
-	case UDS_FLASH_SWD_CONF:
-		return sim->swdConf;
-	case UDS_FLASH_SWD_PROTECT:
-		return sim->swdProtect;
-	}
-	return 0;
+	const struct UDSFlashChip* chip = udsFlashChip(sim->chip);
+	return address == UDS_FLASH_MAGIC_REG ? sim->magic
+	     : !chip || !chip->wdtConfig0     ? 0
+	     : address == chip->wdtConfig0    ? sim->rtcWdtConfig0
+	     : address == chip->wdtProtect    ? sim->rtcWdtProtect
+	     : address == chip->swdConf       ? sim->swdConf
+	     : address == chip->swdProtect    ? sim->swdProtect
+	                                      : 0;
 }
 
 // Writes to the watchdogs' registers take effect only while their write-protect register holds the key, as on the chip.
@@ -101,23 +101,23 @@ static void _writeSimReg(struct Sim* sim, uint32_t address, uint32_t value) {
 	if (sim->ignoreWatchdogWrites) {
 		return;
 	}
-	switch (address) {
-	case UDS_FLASH_RTC_WDT_PROTECT:
+	const struct UDSFlashChip* chip = udsFlashChip(sim->chip);
+	if (!chip || !chip->wdtConfig0) {
+		++sim->strayWrites;
+	} else if (address == chip->wdtProtect) {
 		sim->rtcWdtProtect = value;
-		break;
-	case UDS_FLASH_RTC_WDT_CONFIG0:
+	} else if (address == chip->wdtConfig0) {
 		if (sim->rtcWdtProtect == UDS_FLASH_RTC_WDT_KEY) {
 			sim->rtcWdtConfig0 = value;
 		}
-		break;
-	case UDS_FLASH_SWD_PROTECT:
+	} else if (address == chip->swdProtect) {
 		sim->swdProtect = value;
-		break;
-	case UDS_FLASH_SWD_CONF:
-		if (sim->swdProtect == UDS_FLASH_SWD_KEY) {
+	} else if (address == chip->swdConf) {
+		if (sim->swdProtect == chip->swdKey) {
 			sim->swdConf = value;
 		}
-		break;
+	} else {
+		++sim->strayWrites;
 	}
 }
 
@@ -187,6 +187,16 @@ static void _handle(struct Sim* sim, const uint8_t* f, size_t length) {
 		_writeSimReg(sim, _u32(&data[0]), (_readSimReg(sim, _u32(&data[0])) & ~_u32(&data[8])) | (_u32(&data[4]) & _u32(&data[8])));
 		_respond(sim, command, 0, NULL, 0, 0, 0);
 		return;
+	case UDS_FLASH_SECURITY_INFO: {
+		if (sim->chip == UDS_FLASH_CHIP_ESP32 || sim->chip == UDS_FLASH_CHIP_ESP32S2) { // not known there (the S2's has no chip id)
+			_respond(sim, command, 0, NULL, 0, 1, 0x05);
+			return;
+		}
+		uint8_t security[20] = {0};
+		security[12] = (uint8_t) sim->chip;
+		_respond(sim, command, 0, security, sizeof(security), 0, 0);
+		return;
+	}
 	case UDS_FLASH_SPI_ATTACH:
 		sim->attached = size == 8;
 		_respond(sim, command, 0, NULL, 0, size == 8 ? 0 : 1, 0x05);
@@ -196,7 +206,7 @@ static void _handle(struct Sim* sim, const uint8_t* f, size_t length) {
 		_respond(sim, command, 0, NULL, 0, sim->paramsSet ? 0 : 1, 0x05);
 		return;
 	case UDS_FLASH_BEGIN: {
-		if (size != 20 || !sim->attached) { // the S3's ROM loader takes five words
+		if (size != (sim->chip == UDS_FLASH_CHIP_ESP32 ? 16u : 20u) || !sim->attached) { // the classic ESP32's takes four words
 			_respond(sim, command, 0, NULL, 0, 1, 0x05);
 			return;
 		}
@@ -293,10 +303,22 @@ static void _restart(struct Sim* sim) {
 }
 
 static void _lines(struct Sim* sim) {
+	bool reset = sim->rts && !sim->dtr;
+	if (sim->uartBridge) {
+		// Two transistors: RTS alone pulls EN low, DTR alone pulls GPIO0 low, both or neither do nothing. A capacitor on EN makes it rise
+		// a moment after it is let go (_simSleep), which is when GPIO0 is read: the reset sequence counts on that.
+		if (reset) {
+			sim->inReset = true;
+			sim->enRising = false;
+		} else if (sim->inReset) {
+			sim->inReset = false;
+			sim->enRising = true;
+		}
+		return;
+	}
 	if (sim->dtr && !sim->rts) {
 		sim->bootRequest = true;
 	}
-	bool reset = sim->rts && !sim->dtr;
 	if (sim->inReset && !reset) {
 		sim->inReset = false;
 		_restart(sim);
@@ -385,6 +407,11 @@ static void _simRts(void* context, bool level) {
 static void _simSleep(void* context, unsigned ms) {
 	struct Sim* sim = context;
 	sim->now += ms;
+	if (sim->enRising) {
+		sim->enRising = false;
+		sim->bootRequest = sim->dtr && !sim->rts;
+		_restart(sim);
+	}
 }
 
 static uint32_t _simNow(void* context) {
@@ -405,7 +432,8 @@ static void _simInit(struct Sim* sim) {
 	memset(sim, 0, sizeof(*sim));
 	sim->flash = malloc(FLASH_SIZE);
 	memset(sim->flash, 0xA5, FLASH_SIZE); // the old contents
-	sim->magic = UDS_FLASH_CHIP_ESP32S3;
+	sim->magic = UDS_FLASH_MAGIC_ESP32S3;
+	sim->chip = UDS_FLASH_CHIP_ESP32S3;
 	sim->usbser = true;
 	sim->d.context = sim;
 	sim->d.write = _simWrite;
@@ -420,7 +448,7 @@ static void _simInit(struct Sim* sim) {
 // A release image in miniature: the bootloader header (chip 9, 4 MB), the partition table and an app with its description, and data
 // full of the bytes SLIP has to escape.
 #define IMAGE_SIZE (0x10000 + 0x2345)
-static uint8_t* _makeImage(void) {
+static uint8_t* _makeChipImage(unsigned chip) {
 	uint8_t* image = malloc(IMAGE_SIZE);
 	uint32_t x = 12345;
 	size_t i;
@@ -429,10 +457,12 @@ static uint8_t* _makeImage(void) {
 		uint8_t byte = (uint8_t) (x >> 16);
 		image[i] = (i % 7 == 0) ? 0xC0 : (i % 11 == 0) ? 0xDB : byte;
 	}
-	memset(image, 0, 24);
-	image[0] = 0xE9;
-	image[3] = 0x2F; // 4 MB, 80 MHz
-	image[12] = UDS_FLASH_CHIP_ESP32S3;
+	size_t boot = chip == UDS_FLASH_CHIP_ESP32 || chip == UDS_FLASH_CHIP_ESP32S2 ? 0x1000 : 0;
+	memset(image, 0xFF, boot);
+	memset(&image[boot], 0, 24);
+	image[boot] = 0xE9;
+	image[boot + 3] = 0x2F; // 4 MB, 80 MHz
+	image[boot + 12] = (uint8_t) chip;
 	memset(&image[0x8000], 0xFF, 0x1000);
 	static const uint8_t table[3][32] = {
 		{0xAA, 0x50, 0x01, 0x02, 0x00, 0x90, 0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 'n', 'v', 's'},
@@ -443,7 +473,7 @@ static uint8_t* _makeImage(void) {
 	memset(&image[0x9000], 0xFF, 0x7000); // the gaps merge_bin fills (the key store among them)
 	memset(&image[0x10000], 0, 0x100); // the header and esp_app_desc_t, whose text fields are zero padded
 	image[0x10000] = 0xE9;
-	image[0x10000 + 12] = UDS_FLASH_CHIP_ESP32S3;
+	image[0x10000 + 12] = (uint8_t) chip;
 	uint8_t* desc = &image[0x10020];
 	desc[0] = 0x32;
 	desc[1] = 0x54;
@@ -454,6 +484,10 @@ static uint8_t* _makeImage(void) {
 	memcpy(desc + 0x50, "11:59:56", 8);
 	memcpy(desc + 0x60, "Oct  6 2026", 11);
 	return image;
+}
+
+static uint8_t* _makeImage(void) {
+	return _makeChipImage(UDS_FLASH_CHIP_ESP32S3);
 }
 
 static unsigned sProgressCalls;
@@ -480,7 +514,7 @@ static void testImageCheck(void) {
 	      "the app's description is read: %s %s %s", info.project, info.version, info.date);
 	CHECK(!udsFlashCheckImage(&image[0x10000], IMAGE_SIZE - 0x10000, &info, why, sizeof(why)) && strstr(why, "app on its own"),
 	      "the app alone (as in a build folder) is refused: %s", why);
-	image[12] = 5;
+	image[12] = 12; // an ESP32-C2
 	CHECK(!udsFlashCheckImage(image, IMAGE_SIZE, &info, why, sizeof(why)) && strstr(why, "another chip"), "another chip's image is refused: %s", why);
 	image[12] = UDS_FLASH_CHIP_ESP32S3;
 	image[0] = 0x00;
@@ -563,11 +597,16 @@ static void testFailures(void) {
 	char error[300];
 
 	_simInit(&sim);
-	sim.magic = 0x00F01D83; // an original ESP32
+	sim.magic = UDS_FLASH_MAGIC_ESP32;
+	sim.chip = UDS_FLASH_CHIP_ESP32;
+	unsigned boardChip = 0;
+	options.boardChip = &boardChip;
 	error[0] = 0;
-	CHECK(!udsFlashWriteImage(&sim.d, &kHandlers, &options, image, IMAGE_SIZE, error, sizeof(error)) && strstr(error, "not an ESP32-S3"),
+	CHECK(!udsFlashWriteImage(&sim.d, &kHandlers, &options, image, IMAGE_SIZE, error, sizeof(error)) && strstr(error, "ESP32 (id 0)"),
 	      "another chip is refused before anything is erased: %s", error);
 	CHECK(sim.flash[0] == 0xA5, "and its flash is untouched");
+	CHECK(boardChip == UDS_FLASH_CHIP_ESP32, "and the caller is told which chip it is (%u)", boardChip);
+	options.boardChip = NULL;
 	free(sim.flash);
 
 	_simInit(&sim);
@@ -629,7 +668,7 @@ static void testWatchdogs(void) {
 	CHECK(udsFlashWriteImage(&sim.d, &kHandlers, &options, image, IMAGE_SIZE, error, sizeof(error)),
 	      "written with the watchdogs running (%s)", error);
 	CHECK(!sim.watchdogResets, "no watchdog reset during the write (%u)", sim.watchdogResets);
-	CHECK(sim.rtcWdtConfig0 == 0 && (sim.swdConf & UDS_FLASH_SWD_AUTO_FEED), "the RTC watchdog is off and the super watchdog feeds itself "
+	CHECK(sim.rtcWdtConfig0 == 0 && (sim.swdConf & (1u << 31)), "the RTC watchdog is off and the super watchdog feeds itself "
 	      "(%08X, %08X)", (unsigned) sim.rtcWdtConfig0, (unsigned) sim.swdConf);
 	CHECK(sim.rtcWdtProtect == 0 && sim.swdProtect == 0, "both write-protect registers are locked again");
 	CHECK(!memcmp(sim.flash, image, IMAGE_SIZE), "the flash holds the image");
@@ -647,6 +686,64 @@ static void testWatchdogs(void) {
 	free(image);
 }
 
+// Every chip there is an image for: detected, its own erase command and its own watchdog registers (by address, from esptool), over the
+// port its boards have. The board is in a crash loop where it can be, as above.
+static void testChips(void) {
+	static const struct {
+		unsigned chip;
+		uint32_t magic;
+		bool bridge;
+		uint32_t wdtConfig0, swdConf, swdAutoFeed;
+	} kBoards[] = {
+		{UDS_FLASH_CHIP_ESP32, UDS_FLASH_MAGIC_ESP32, true, 0, 0, 0},
+		{UDS_FLASH_CHIP_ESP32C3, 0x1B31506F, false, 0x60008090, 0x600080AC, 1u << 31},
+		{UDS_FLASH_CHIP_ESP32S3, UDS_FLASH_MAGIC_ESP32S3, false, 0x60008098, 0x600080B4, 1u << 31},
+		{UDS_FLASH_CHIP_ESP32C6, 0x2CE0806F, false, 0x600B1C00, 0x600B1C1C, 1u << 18},
+	};
+	size_t i, j;
+	for (i = 0; i < sizeof(kBoards) / sizeof(kBoards[0]); ++i) {
+		const struct UDSFlashChip* chip = udsFlashChip(kBoards[i].chip);
+		CHECK(chip && chip->wdtConfig0 == kBoards[i].wdtConfig0 && chip->swdConf == kBoards[i].swdConf && chip->swdAutoFeed == kBoards[i].swdAutoFeed,
+		      "chip %u's registers", kBoards[i].chip);
+		for (j = 0; j < sizeof(kBoards) / sizeof(kBoards[0]); ++j) {
+			struct Sim sim;
+			_simInit(&sim);
+			sim.chip = kBoards[i].chip;
+			sim.magic = kBoards[i].magic;
+			sim.uartBridge = kBoards[i].bridge;
+			sim.usbser = !kBoards[i].bridge;
+			sim.disconnectOnReset = !kBoards[i].bridge;
+			if (!kBoards[i].bridge) {
+				sim.rtcWdtConfig0 = 1u << 31;
+				sim.swdRunning = true;
+			}
+			uint8_t* image = _makeChipImage(kBoards[j].chip);
+			unsigned boardChip = 0;
+			struct UDSFlashOptions options = {!kBoards[i].bridge, &boardChip};
+			char error[300] = "";
+			bool ok = udsFlashWriteImage(&sim.d, &kHandlers, &options, image, IMAGE_SIZE, error, sizeof(error));
+			_simSleep(&sim, 10);
+			CHECK(boardChip == kBoards[i].chip, "the %s is recognised (%u)", chip->name, boardChip);
+			if (i == j) {
+				CHECK(ok && !memcmp(sim.flash, image, IMAGE_SIZE), "the %s is written (%s)", chip->name, error);
+				CHECK(!sim.download && !sim.watchdogResets && !sim.strayWrites, "the %s runs its firmware, no watchdog reset (%u), no other "
+				      "register written (%u)", chip->name, sim.watchdogResets, sim.strayWrites);
+			} else {
+				CHECK(!ok && strstr(error, "but this image is for"), "the %s refuses another chip's image (%s)", chip->name, error);
+				CHECK(sim.flash[0] == 0xA5 && sim.flash[0x1000] == 0xA5, "and nothing is erased");
+			}
+			free(image);
+			free(sim.flash);
+		}
+	}
+
+	struct UDSFlashImageInfo info;
+	char why[300];
+	uint8_t* image = _makeChipImage(UDS_FLASH_CHIP_ESP32S2);
+	CHECK(!udsFlashCheckImage(image, IMAGE_SIZE, &info, why, sizeof(why)) && strstr(why, "PokeUDS"), "the S2's image is sent elsewhere: %s", why);
+	free(image);
+}
+
 int main(void) {
 	const char* real = getenv("UDS_FLASH_TEST_IMAGE");
 	if (real && *real) {
@@ -660,6 +757,7 @@ int main(void) {
 	testFlash(false, 0, false); // lines that change on their own (another driver, or a USB-to-UART bridge's)
 	testAlreadyInDownloadMode();
 	testWatchdogs();
+	testChips();
 	testFailures();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;

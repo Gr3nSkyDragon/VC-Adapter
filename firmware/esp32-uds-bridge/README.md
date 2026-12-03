@@ -1,7 +1,7 @@
 # esp32-uds-bridge
 
-Firmware for an **ESP32-S3**, an **ESP32-S2** (the 3DS side only), and, as alpha builds not yet run on hardware, the
-classic **ESP32**, **ESP32-C3** and **ESP32-C6** (see [FIRMWARE.md](FIRMWARE.md)) that acts as the 802.11 radio for Azahar's local wireless (UDS) on
+Firmware for an **ESP32-S3**, **ESP32-C3**, **ESP32-C6**, an **ESP32-S2** (no Switch side), and, as an alpha build not yet
+run on hardware, the classic **ESP32** (see [FIRMWARE.md](FIRMWARE.md)) that acts as the 802.11 radio for Azahar's local wireless (UDS) on
 Android, in place of the USB Wi-Fi adapter and `ldnd.exe` used on Windows. The phone talks to the
 board over USB-C; the board captures and injects raw Wi-Fi frames so the emulator can trade with a
 retail 3DS.
@@ -25,8 +25,8 @@ and what is alpha). **`uds` changed meaning in 2.1**: 2.0-uds had both sides and
 
 | Line | Was | For | What it has | Chips |
 | --- | --- | --- | --- | --- |
-| **2.1-uds** | new in 2.1 | A board on a PC's USB whose host only speaks 3DS or DS: Azahar, PokeUDS, melonDS_Nifi (and mGBA's 3DS side) | The 3DS side and the DS side (NiFi), no Switch side: it boots in 3DS mode, so a host connecting never restarts it or drops its USB port | ESP32-S3, S2; alpha: ESP32, C3, C6 |
-| **2.1-ldn** | 2.0-uds; 1.8, profile 1, `gblink` | A board on a PC's or phone's USB for mGBA-LDN, a GB-Link through `uds-gblink-relay` or GB-Link's own clients | The 3DS side and GB-Link Switch LDN's Switch side, switching by what the host speaks | ESP32-S3; alpha: ESP32, C3, C6 |
+| **2.1-uds** | new in 2.1 | A board on a PC's USB whose host only speaks 3DS or DS: Azahar, PokeUDS, melonDS_Nifi (and mGBA's 3DS side) | The 3DS side and the DS side (NiFi), no Switch side: it boots in 3DS mode, so a host connecting never restarts it or drops its USB port | ESP32-S3, S2, C3, C6; alpha: ESP32 |
+| **2.1-ldn** | 2.0-uds; 1.8, profile 1, `gblink` | A board on a PC's or phone's USB for mGBA-LDN, a GB-Link through `uds-gblink-relay` or GB-Link's own clients | The 3DS side and GB-Link Switch LDN's Switch side, switching by what the host speaks | ESP32-S3; alpha: ESP32, C3, C6 (the 3DS side has traded on the C3 and C6, the Switch side is untried) |
 | **2.1-aio** | 2.0-aio; 2.0 and 1.9 (beta), profile 2, `vcadapter` | The standalone VC-Adapter board for the GB/GBA games, wired to the console's link port (`../../VC-Adapter-DIY`) | The 3DS side and the Switch side on the link port, running on its own: Game Boy games through the 3DS side, FireRed, LeafGreen and Emerald through the GBA Wireless Adapter emulated on the port (`rfu/`), Ruby and Sapphire through their link cable (`cable/`) | ESP32-S3 only |
 
 The line is a set of menuconfig choices: `sdkconfig.defaults` is 2.1-ldn, `sdkconfig.defaults` + `sdkconfig.uds` 2.1-uds
@@ -143,26 +143,29 @@ its log.
 Each release ships one file per line and chip (bootloader, partition table and app merged):
 `esp32-uds-bridge-2.1-uds-<chip>.bin`, **firmware 2.1-uds**, for a board on the PC's USB used by Azahar, PokeUDS or melonDS_Nifi (the 3DS
 side and the DS side, no Switch side); `esp32-uds-bridge-2.1-ldn-<chip>.bin`, **firmware 2.1-ldn**, for one used by mGBA-LDN or a GB-Link through
-uds-gblink-relay (the 3DS side and GB-Link Switch LDN's Switch side, switching by what the host speaks); both for `esp32s3` and,
-as alpha builds not yet run on hardware, `esp32`, `esp32c3` and `esp32c6`; 2.1-uds also for `esp32s2`; and `esp32-uds-bridge-2.1-aio-esp32s3.bin`, **firmware
+uds-gblink-relay (the 3DS side and GB-Link Switch LDN's Switch side, switching by what the host speaks); both for `esp32s3`,
+`esp32c3`, `esp32c6` and (alpha) `esp32`; 2.1-uds also for `esp32s2`; and `esp32-uds-bridge-2.1-aio-esp32s3.bin`, **firmware
 2.1-aio**, for the VC-Adapter board on the console's link port (the 3DS side and the Switch side; 1.9 was Game Boy only). In 2.0 the ldn line was
 `esp32-uds-bridge-2.0-uds-<chip>.bin`; before 2.0 the images were `esp32-uds-bridge-fw1.8-esp32s3-gblink.bin` and
 `esp32-uds-bridge-fw1.9-esp32s3-vcadapter.bin`; images from before 1.8 (`esp32-uds-bridge-fw1.7-esp32s3.bin`) are the GB-Link
 build without the Switch side. The rest of this section is about the S3; the other chips' differences (the classic ESP32 has no
-native USB port and flashes through its USB bridge) are in [FIRMWARE.md](FIRMWARE.md). Either file is written at **offset `0x0`**, gaps included, so it also **erases the stored keys**: store them again
+native USB port and flashes through its USB bridge, at the ROM's 115200 baud: a minute and a half) are in [FIRMWARE.md](FIRMWARE.md). Either file is written at **offset `0x0`**, gaps included, so it also **erases the stored keys**: store them again
 after flashing. Plug the board in through its **native USB port** (the one that shows up as an Espressif USB Serial/JTAG
 device) and use one of these:
 
 **With uds-esp32-setup (Windows).** `uds-esp32-setup.exe` ships next to the `.bin`. It flashes the firmware and then stores the
-keys in one go (each step can be done on its own): pick **Build for** (3DS only, 2.1-uds; 3DS + Switch, 2.1-ldn; or the
+keys in one go (each step can be done on its own): pick **Build for** (3DS + DS, 2.1-uds; 3DS + Switch, 2.1-ldn; or the
 VC-Adapter board, 2.1-aio; the newest `.bin` of that build beside it is filled in, and it asks before flashing an image of another
 build), the 3DS
 key from your `aes_keys.txt`, the four Switch keys from your `prod.keys` (`aes_kek_generation_source`,
 `aes_key_generation_source`, `master_key_00`, `master_key_12`) that the Switch side needs (2.1-ldn only), and the board, and press Start. Only
 those 16-byte keys are sent to the board (3DS slot 0x2D; the Switch keys in slots 0x80 to 0x83, which the firmware keeps where
 GB-Link Switch LDN's `ldn_keys.c` reads them), and they are never shown or logged. Firmware from before the ESP-IDF 6.1 port
-cannot keep the Switch keys, and the installer says so. It is built from this repository's `tools/` and needs nothing else
-installed.
+cannot keep the Switch keys, and the installer says so. It flashes the ESP32-S3, C3, C6 and the classic ESP32: it asks the board which
+chip it has and takes that chip's image of the same line and version from the same folder, so keep the release's `.bin` files
+together. The ESP32-S2 goes through PokeUDS's Board page or esptool. It is built from this repository's `tools/` and needs nothing
+else installed. (Before it knew the other chips, it was used on real S3 boards. This version has so far only run against
+a simulated board of each chip, `uds-esp32-flash-test`.)
 
 **In the browser (nothing to install).** Open Espressif's [esptool-js](https://espressif.github.io/esptool-js/)
 in Chrome or Edge (it needs Web Serial). Connect, pick the board's port, add the `.bin` at address
@@ -175,7 +178,7 @@ pip install esptool
 esptool --chip esp32s3 -p COM4 write_flash 0x0 esp32-uds-bridge-2.1-uds-esp32s3.bin
 ```
 
-(replace `COM4` with the board's port; on older esptool versions the command is `esptool.py`).
+(replace `COM4` with the board's port, and `esp32s3` in both places with the board's chip; on older esptool versions the command is `esptool.py`).
 
 If the board is not detected, hold **BOOT** while plugging it in, then release it. The firmware prints
 nothing after flashing; in Azahar's Network settings, **Connect** should report the firmware version.
@@ -189,26 +192,26 @@ its own `build-<line>-<chip>` folder, and writes them to the repository's `relea
 ## Build and flash
 
 Releases are built with **ESP-IDF v6.1** at commit `fff9895c82d744c7237be8847347bdd1b07c6643`, the one GB-Link Switch LDN pins
-(the build checks it, and each chip's Wi-Fi driver library hash, whenever the Switch side is in), installed for the four chips
-(`install.ps1 esp32,esp32c3,esp32c6,esp32s3`, or `./install.sh ...` on Linux and WSL). In PowerShell, set it up, then build
+(the build checks it, and each chip's Wi-Fi driver library hash, whenever the Switch side is in), installed for the five chips
+(`install.ps1 esp32,esp32s2,esp32c3,esp32c6,esp32s3`, or `./install.sh ...` on Linux and WSL). In PowerShell, set it up, then build
 the release images:
 
 ```
 . <ESP-IDF v6.1>\export.ps1
 cd firmware/esp32-uds-bridge
 .\package-release-bin.ps1                        # everything into ../../release
-.\package-release-bin.ps1 -Line uds              # 2.1-uds for the four chips: esp32-uds-bridge-2.1-uds-<chip>.bin
+.\package-release-bin.ps1 -Line uds              # 2.1-uds for the five chips: esp32-uds-bridge-2.1-uds-<chip>.bin
 .\package-release-bin.ps1 -Line uds -Chip esp32c6
 .\package-release-bin.ps1 -Line ldn              # 2.1-ldn for the four chips: esp32-uds-bridge-2.1-ldn-<chip>.bin
 .\package-release-bin.ps1 -Line aio              # 2.1-aio: esp32-uds-bridge-2.1-aio-esp32s3.bin
 ```
 
-(`./package-release-bin.sh [uds|aio] [chip]` on Linux, macOS and WSL.) Or by hand with `idf.py`, each line and chip in a folder of
+(`./package-release-bin.sh [uds|ldn|aio] [chip]` on Linux, macOS and WSL.) Or by hand with `idf.py`, each line and chip in a folder of
 its own; without `IDF_TARGET` the build is for the S3:
 
 ```
-idf.py -B build-uds-esp32s3 -D IDF_TARGET=esp32s3 -D SDKCONFIG=build-uds-esp32s3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults" build
-idf.py -B build-uds-esp32c3 -D IDF_TARGET=esp32c3 -D SDKCONFIG=build-uds-esp32c3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults" build
+idf.py -B build-uds-esp32s3 -D IDF_TARGET=esp32s3 -D SDKCONFIG=build-uds-esp32s3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.uds" build
+idf.py -B build-ldn-esp32c3 -D IDF_TARGET=esp32c3 -D SDKCONFIG=build-ldn-esp32c3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults" build
 idf.py -B build-aio-esp32s3 -D IDF_TARGET=esp32s3 -D SDKCONFIG=build-aio-esp32s3/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.aio" build
 idf.py -B build-uds-esp32s3 -D SDKCONFIG=build-uds-esp32s3/sdkconfig -p COMx flash    # COMx = the board's port on your PC
 ```

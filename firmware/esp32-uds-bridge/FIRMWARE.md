@@ -4,7 +4,7 @@ esp32-uds-bridge 2.1 comes as three firmware lines, built from this one source t
 
 | Line | Was | For | What it has | Chips |
 | --- | --- | --- | --- | --- |
-| **2.1-uds** | new in 2.1 | A board on a computer whose host only speaks 3DS or DS: **Azahar, PokeUDS, melonDS_Nifi** | The 3DS side and the DS side (NiFi, `UDS_NIFI`), no Switch side (`sdkconfig.uds`): it boots in 3DS mode, so the first HELLO never restarts it and the board's USB port never drops (on macOS a dropped port can come back under another name) | ESP32-S3, ESP32-S2; **alpha:** classic ESP32, ESP32-C3, ESP32-C6 |
+| **2.1-uds** | new in 2.1 | A board on a computer whose host only speaks 3DS or DS: **Azahar, PokeUDS, melonDS_Nifi** | The 3DS side and the DS side (NiFi, `UDS_NIFI`), no Switch side (`sdkconfig.uds`): it boots in 3DS mode, so the first HELLO never restarts it and the board's USB port never drops (on macOS a dropped port can come back under another name) | ESP32-S3, ESP32-S2, ESP32-C3, ESP32-C6; **alpha:** classic ESP32 |
 | **2.1-ldn** | 2.0-uds; 1.8, profile 1, `gblink` | A board on a PC's or phone's USB for **mGBA-LDN** (and a GB-Link through `uds-gblink-relay` or GB-Link's own clients) | The 3DS side and GB-Link Switch LDN's Switch side, switching by what the host speaks: a restart each way | ESP32-S3; **alpha:** classic ESP32, ESP32-C3, ESP32-C6 |
 | **2.1-aio** | 2.0-aio; 1.9 (beta), profile 2, `vcadapter` | The standalone VC-Adapter board for the **GB/GBA games**, wired to the console's link port (`../../VC-Adapter-DIY`), no PC | The 3DS side and the Switch side on the link port, running on its own: Game Boy games through the 3DS side, FireRed, LeafGreen and Emerald through the GBA Wireless Adapter emulated on the port (`rfu/`), Ruby and Sapphire through their link cable (`cable/`) | ESP32-S3 only |
 
@@ -20,8 +20,8 @@ marks). Firmware 2.0 and older never set `0x04`. The line is also in the app's v
 ```
 esp32-uds-bridge-2.1-uds-esp32s3.bin
 esp32-uds-bridge-2.1-uds-esp32.bin      (alpha)
-esp32-uds-bridge-2.1-uds-esp32c3.bin    (alpha)
-esp32-uds-bridge-2.1-uds-esp32c6.bin    (alpha)
+esp32-uds-bridge-2.1-uds-esp32c3.bin
+esp32-uds-bridge-2.1-uds-esp32c6.bin
 esp32-uds-bridge-2.1-uds-esp32s2.bin    (the uds line only)
 esp32-uds-bridge-2.1-ldn-esp32s3.bin
 esp32-uds-bridge-2.1-ldn-esp32.bin      (alpha)
@@ -37,9 +37,13 @@ v6.1 installed for the five chips; `-Line uds|ldn|aio` and `-Chip <chip>` (or `.
 
 ## What is alpha
 
-**The ESP32-S3 and, since 2026-11-20, the ESP32-S2 (its uds line, below) have run this firmware.** The classic ESP32, C3 and C6 images build and link cleanly with ESP-IDF v6.1
-(`fff9895c`) and pass the static checks below; nothing else about them is known. Treat every figure for those chips in this
-file and in `sdkconfig.defaults.<chip>` as **unmeasured** until it has been seen on a board.
+**The ESP32-S3 and, since 2026-11-20, the ESP32-S2 (its uds line, below) have run this firmware. The ESP32-C3 and ESP32-C6 have
+traded with a retail 3DS** (2026-11-13, 2.0-uds, which is 2.1-ldn now, through PokeUDS): Pokemon X/Y with the 3DS asking on both, and
+with PokeUDS asking on the C6. So the 3DS side works on those two; their **Switch side, their DS side and other games are untried**,
+which is why their ldn images stay alpha. **The classic ESP32 is alpha throughout:** its images build and link cleanly with ESP-IDF
+v6.1 (`fff9895c`) and pass the static checks below; nothing else about them is known. Treat every figure for these three chips in
+this file and in `sdkconfig.defaults.<chip>` as **unmeasured** until it has been seen on a board. The DS side has traded on the S3
+only.
 
 The S3's 2.0-uds is the 1.8 firmware with three changes: its version and name, `CONFIG_ESP_SYSTEM_BBPLL_RECALIB=n` (below), and
 the vendored `ldn/ldn_keys.c` fix (a 40-byte stack overrun upstream, below). Its other settings came out identical to 1.8's
@@ -55,7 +59,7 @@ a board yet**: flash an S3 with 2.1-uds and check that HELLO answers at once wit
 
 | | ESP32-S3 | classic ESP32 | ESP32-C3 | ESP32-C6 |
 | --- | --- | --- | --- | --- |
-| Status | measured (1.8); 2.0 unmeasured | **alpha** | **alpha** | **alpha** |
+| Status | measured (1.8); 2.0 unmeasured | **alpha** | 3DS side traded (X/Y); Switch side **alpha** | 3DS side traded (X/Y); Switch side **alpha** |
 | Host link | native USB Serial/JTAG (`303A:1001`) | **UART0** (GPIO1/3) behind the board's USB bridge (CP210x `10C4:EA60`, CH340 ...), **921600** baud from boot | native USB Serial/JTAG (`303A:1001`) | native USB Serial/JTAG (`303A:1001`) |
 | CPU | 240 MHz, 2 cores | 240 MHz, 2 cores | 160 MHz, 1 core | 160 MHz, 1 core |
 | 3DS side's Wi-Fi buffers (static RX / dynamic RX / dynamic TX) | 16 / 64 / 64 | 4 / 16 / 16 | 4 / 16 / 16 | 16 / 64 / 64 |
@@ -91,7 +95,8 @@ side's 124 KB block once handed back. Upstream's buffer counts for it were chose
 
 ## On hardware (check these first)
 
-None of these has been done. In order, on each chip:
+The C3 and C6 have traded X/Y with a 3DS, so they boot, send these frames and join; none of it has been measured, and nothing
+has been done on the classic ESP32. In order, on each chip:
 
 1. **Boot and memory.** The board answers HELLO (2.0, link-port bit clear), and its LOG lines show free internal memory after
    `radio_init` and after `esp_wifi_init`. On the classic ESP32, through the USB bridge at 921600 baud, with the host leaving DTR
@@ -125,8 +130,10 @@ What a host has to do differently for the new chips:
   resets (or lands in its ROM loader).
 - **Flashing.** Pick the image by the detected chip; all are written at `0x0`. A host that checks the image should expect the
   classic ESP32's bootloader header at `0x1000` of the file, the other chips' at `0x0`.
-- uds-esp32-setup (this repository's `tools/`) knows the 2.1 names (and reads a 2.0-uds image as the ldn line), but still
-  flashes ESP32-S3 boards only.
+- uds-esp32-setup (this repository's `tools/`) knows the 2.1 names (and reads a 2.0-uds image as the ldn line), and flashes the S3,
+  C3, C6 and classic ESP32: the board says which chip it has, and the tool takes that chip's image of the line from beside the one
+  chosen. Checked against a simulated board of each chip (`uds-esp32-flash-test`), not yet on real ones; the S3-only
+  version before it was used on real S3 boards. Not the S2: PokeUDS or esptool.
 - **A board that restarts on HELLO** (the ldn line, 2.0-uds, 1.8) drops its USB port and enumerates again. A host should find
   it again by its USB serial number (the chip's MAC on the S3, C3 and C6), not by the port's old name: macOS can give it
   another `/dev/cu.usbmodem...`. The uds line never restarts, so it never comes up.

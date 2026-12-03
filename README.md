@@ -12,20 +12,28 @@ and is 2.1-ldn now.
 
 | | Firmware 2.1-uds (new) | Firmware 2.1-ldn (was 2.0-uds, 1.8 `gblink`) | Firmware 2.1-aio (was 2.0 and 1.9, `vcadapter`) |
 | --- | --- | --- | --- |
-| Board | Any ESP32-S3 on a PC's or phone's USB, for Azahar and PokeUDS | Any ESP32-S3 on a PC's or phone's USB, for mGBA-LDN | The standalone VC-Adapter board for the GB/GBA games: a XIAO ESP32-S3 on the console's link port (`VC-Adapter-DIY`) |
+| Board | Any ESP32-S3, S2, C3, C6 or classic ESP32 on a PC's or phone's USB, for Azahar, PokeUDS and melonDS_Nifi | Any ESP32-S3, C3, C6 or classic ESP32 on a PC's or phone's USB, for mGBA-LDN | The standalone VC-Adapter board for the GB/GBA games: a XIAO ESP32-S3 on the console's link port (`VC-Adapter-DIY`) |
 | 3DS side | Raw radio for Azahar and PokeUDS; Virtual Console trades for mGBA, or a real cartridge through a GB-Link and `uds-gblink-relay` | The same | Virtual Console trades for the cartridge on the board's own link port, with no PC (or with `uds-gblink-relay --port` watching) |
 | Switch side | None | GB-Link Switch LDN's bridge, for mGBA's Switch backend, GB-Link's clients or a GB-Link | The same bridge, with no GB-Link: FireRed, LeafGreen and Emerald through the GBA Wireless Adapter emulated on the link port, Ruby and Sapphire through their link cable (mGBA's RFU Cable Wrapper on the board) |
 | Switching | None: it boots in 3DS mode, so connecting never restarts it or drops its USB port | By what the host speaks, both ways, no power cycle (each switch restarts the board) | The same as ldn; with no host, the side it was last left in |
 | Image | `esp32-uds-bridge-2.1-uds-<chip>.bin` | `esp32-uds-bridge-2.1-ldn-<chip>.bin` | `esp32-uds-bridge-2.1-aio-esp32s3.bin` |
 
-`<chip>` is `esp32s3`, or `esp32`, `esp32c3` and `esp32c6` (**alpha**: built, not yet run on hardware).
+`<chip>` is `esp32s3`, `esp32c3`, `esp32c6` or `esp32` (the classic one), and for 2.1-uds also `esp32s2`. What has been tried on each:
+
+| Chip | 3DS side | Switch side (2.1-ldn) | DS side (2.1-uds) |
+| --- | --- | --- | --- |
+| ESP32-S3 | Trades | Trades | Trades |
+| ESP32-C3, ESP32-C6 | Pokemon X/Y trades | **Alpha**: not yet tried | Not yet tried |
+| ESP32-S2 | Gen 6 trades | None | Not yet tried |
+| Classic ESP32 | **Alpha**: not yet tried | **Alpha**: not yet tried | **Alpha**: not yet tried |
 
 The board's GBA side on hardware (as firmware 2.0, before the merge with the 2.1 lines): the Switch side has traded both ways round
 (the Switch leading a group and the GBA leading one) with FireRed and Emerald, and with Ruby through the cable, repeated trade room
 visits and cartridge swaps included; the 3DS side has traded a Gen 1 cartridge with Virtual Console. Not yet tried: 2.1-aio itself,
 other activities than trading (battles), and Gen 2.
 
-Release images and `uds-esp32-setup.exe` (which flashes an image and stores the keys the board needs) are on the Releases page.
+Release images and `uds-esp32-setup.exe` (which flashes an image and stores the keys the board needs; it finds out which chip the
+board has and picks that image, for every chip but the S2) are on the Releases page.
 See `firmware/esp32-uds-bridge/README.md` for the hardware, flashing, the protocol and what has been verified.
 
 | Folder | What |
@@ -37,13 +45,13 @@ See `firmware/esp32-uds-bridge/README.md` for the hardware, flashing, the protoc
 ## Building
 
 **Firmware:** ESP-IDF v6.1 at commit `fff9895c82d744c7237be8847347bdd1b07c6643` (GB-Link Switch LDN pins it), installed for
-`esp32,esp32c3,esp32c6,esp32s3`. In PowerShell (`package-release-bin.sh` on Linux, macOS and WSL):
+`esp32,esp32s2,esp32c3,esp32c6,esp32s3`. In PowerShell (`package-release-bin.sh` on Linux, macOS and WSL):
 
 ```
 . <ESP-IDF v6.1>\export.ps1
 cd firmware/esp32-uds-bridge
 .\package-release-bin.ps1                 # every image into release/
-.\package-release-bin.ps1 -Line uds       # 2.1-uds (3DS side only) for the four chips
+.\package-release-bin.ps1 -Line uds       # 2.1-uds (3DS and DS sides) for the five chips
 .\package-release-bin.ps1 -Line ldn       # 2.1-ldn (3DS and Switch sides) for the four chips
 .\package-release-bin.ps1 -Line aio       # 2.1-aio (ESP32-S3)
 ```

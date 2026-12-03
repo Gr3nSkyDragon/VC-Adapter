@@ -4,10 +4,11 @@
 # Three firmware lines, from the same code (FIRMWARE.md):
 #   uds  firmware 2.1-uds (new in 2.1; sdkconfig.defaults + sdkconfig.uds): the 3DS side and the DS side (NiFi, CONFIG_UDS_NIFI), no
 #        Switch side, for a board on a PC whose host only speaks 3DS or DS (Azahar, PokeUDS, melonDS_Nifi). It boots in 3DS mode, so HELLO never restarts it.
-#        Every chip: esp32s3 and esp32s2, and esp32, esp32c3 and esp32c6 (alpha: built, not yet run on hardware). The S2 has
+#        Every chip: esp32s3, esp32s2, esp32c3 and esp32c6, and esp32 (alpha: built, not yet run on hardware). The S2 has
 #        this line only (no Switch side).
 #   ldn  firmware 2.1-ldn (2.0-uds before, 1.8 / profile 1 / "gblink" before that; sdkconfig.defaults): the 3DS side and GB-Link
-#        Switch LDN's Switch side, switching by what the host speaks, for mGBA-LDN (and a GB-Link). Every chip but the S2.
+#        Switch LDN's Switch side, switching by what the host speaks, for mGBA-LDN (and a GB-Link). Every chip but the S2; only the S3's
+#        Switch side has been run on hardware (the others are alpha).
 #   aio  firmware 2.1-aio (was 1.9, profile 2, "vcadapter"; sdkconfig.defaults + sdkconfig.aio): the standalone VC-Adapter board
 #        for the GB/GBA games, the console's link port on the GPIOs: the 3DS side for Game Boy games, the Switch side for GBA
 #        games (the Wireless Adapter emulated on the port, and Ruby and Sapphire's cable). esp32s3 only.
@@ -19,7 +20,7 @@
 #   . <ESP-IDF v6.1>\export.ps1
 # then, from this folder:
 #   .\package-release-bin.ps1                       # everything: ..\..\release\esp32-uds-bridge-2.1-<line>-<chip>.bin
-#   .\package-release-bin.ps1 -Line uds             # 2.1-uds (3DS side only) for the five chips
+#   .\package-release-bin.ps1 -Line uds             # 2.1-uds (3DS and DS sides) for the five chips
 #   .\package-release-bin.ps1 -Line uds -Chip esp32s3
 #   .\package-release-bin.ps1 -Line ldn             # 2.1-ldn (3DS and Switch sides) for the four chips
 #   .\package-release-bin.ps1 -Line aio             # 2.1-aio (esp32s3)
@@ -105,7 +106,7 @@ try {
                 if (-not $merged) { throw "merge-bin failed for $l on $c" }
             } finally { Pop-Location }
 
-            $status = if ($c -eq "esp32s3" -or $c -eq "esp32s2") { "" } else { " (alpha, not yet run on hardware)" }
+            $status = if ($c -eq "esp32") { " (alpha, not yet run on hardware)" } elseif ($l -eq "ldn" -and $c -ne "esp32s3") { " (alpha, Switch side not yet run on hardware)" } else { "" }
             "{0}  ({1:N0} bytes) - firmware {2}-{3} for {4}{5}, flash at offset 0x0" -f $out, (Get-Item $out).Length, $version, $l, $c, $status
         }
     }
