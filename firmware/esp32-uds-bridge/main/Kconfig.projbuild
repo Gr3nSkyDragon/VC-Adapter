@@ -103,6 +103,15 @@ config UDS_BOARD_XIAO_C6_RF_SWITCH
         With both floating the radio only reaches strong nearby signals. Done before Wi-Fi starts, in both modes, as GB-Link Switch
         LDN's firmware/ESP32-C6 does. Turn it off on a C6 board that uses these pins for something else.
 
+config UDS_DISPLAY_IDEASPARK19
+    bool "Screen: the ideaspark ESP32 board's 1.9-inch ST7789 (SPI), in place of the SSD1306 OLED"
+    depends on IDF_TARGET_ESP32
+    default n
+    help
+        The ideaspark ESP32 board with the built-in 1.9-inch colour screen (an ESP-WROOM-32 and a 170x320 ST7789 on SPI): display_spi.c
+        draws scene.h's 128x64 frame at 2x, in landscape, in the middle of it. CS GPIO15, DC GPIO2, SCK GPIO18, MOSI GPIO23, RST GPIO4,
+        backlight GPIO32 (lit while high), BOOT (GPIO0) wakes it. Off: display.c's OLED on I2C, as before. sdkconfig.ideaspark19 turns it on.
+
 config UDS_LINK_PORT
     bool "Game Boy link port wired to GPIOs (no GB-Link)"
     depends on IDF_TARGET_ESP32S3

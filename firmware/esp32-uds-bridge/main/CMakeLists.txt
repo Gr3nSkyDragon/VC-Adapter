@@ -2,12 +2,20 @@
 # which GB-Link Switch LDN pins; 5.2.8 still builds the 3DS side alone.
 # The host link (USB Serial/JTAG, or UART0 on the classic ESP32) is ldn/transport.h, in components/ldn_bridge, with every ESP-IDF.
 if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
-    set(driver_requires esp_driver_gpio esp_driver_uart esp_driver_i2c)
+    set(driver_requires esp_driver_gpio esp_driver_uart esp_driver_i2c esp_driver_spi esp_driver_ledc)
     # The Switch side: GB-Link Switch LDN's bridge (components/ldn_bridge, the sources in ../ldn). ESP-IDF 6.1 only.
     set(ldn_requires ldn_bridge esp_hw_support heap)
 else()
     set(driver_requires driver)
     set(ldn_requires ldn_bridge)
+endif()
+
+# The ideaspark ESP32 board's colour screen (UDS_DISPLAY_IDEASPARK19) is display_spi.c in place of display.c's OLED. Its drivers
+# are in driver_requires for every build, as i2c's are: a REQUIRES that depended on the option would be missing from early expansion.
+if(CONFIG_UDS_DISPLAY_IDEASPARK19)
+    set(display_source "display_spi.c")
+else()
+    set(display_source "display.c")
 endif()
 
 if(IDF_TARGET STREQUAL "esp32s2")
@@ -27,7 +35,7 @@ else()
 endif()
 
 idf_component_register(
-    SRCS "main.c" "board.c" "bridge_mode.c" "diag.c" "radio.c" "uds_wire.c" "keys.c" "display.c" "scene.c" "screen.c"
+    SRCS "main.c" "board.c" "bridge_mode.c" "diag.c" "radio.c" "uds_wire.c" "keys.c" ${display_source} "scene.c" "screen.c"
          "port_watch.c"
          ${nifi_sources}
          ${gbwrap_sources}
