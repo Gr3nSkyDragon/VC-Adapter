@@ -39,9 +39,9 @@
         "other_text_thickness": 0.15,
         "other_text_upright": false,
         "pads": {
-          "drill": 1.0,
-          "height": 2.5,
-          "width": 2.0
+          "drill": 6.500114,
+          "height": 6.627114,
+          "width": 6.627114
         },
         "silk_line_width": 0.1,
         "silk_text_italic": false,
@@ -70,7 +70,56 @@
         }
       },
       "diff_pair_dimensions": [],
-      "drc_exclusions": [],
+      "drc_exclusions": [
+        [
+          "pth_inside_courtyard|130783914|105338001|93379500-abed-4934-bfab-934c208ac793|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|130783914|95178001|ce57806f-74eb-4638-8f93-93dfdc0616c5|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|133323914|105338001|989e4486-03ac-4682-a36e-c12a4645fde0|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|133323914|95178001|1f5dbb6d-1427-4077-ab9d-e4ae713183b0|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|135863914|105338001|09450799-b2ec-4206-b5d7-e26759325588|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|135863914|95178001|44460e4d-2fe4-4a96-92d4-dc609bff5239|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|138403914|105338001|8f3c618e-18a4-4b8e-97fe-e7f104214a67|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|138403914|95178001|49491c38-6ad1-4c83-a545-c333bcef9853|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|140943914|105338001|187af20b-7950-441b-8697-3ca0d4dcc49c|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|140943914|95178001|e97d7574-56f5-432e-bb34-3d70e6b25209|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|143483914|105338001|c55ab928-4f86-46ec-bd75-35b92fcd380f|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ],
+        [
+          "pth_inside_courtyard|143483914|95178001|70a7d335-44ad-461d-af66-b91b878dd81d|5177ed99-0b98-4df3-8d1c-039b1b6575f0",
+          ""
+        ]
+      ],
       "meta": {
         "version": 2
       },
@@ -666,7 +715,7 @@
         "uuid": "d1de8025-e47f-4d07-a48d-47bfd1db010d"
       }
     ],
-    "used_designators": "U1-3,R1-5,J1,H1,SW1,D1",
+    "used_designators": "U1-3,R1-5,J1,H1,SW1,D1-3",
     "variants": []
   },
   "sheets": [

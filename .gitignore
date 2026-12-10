@@ -10,3 +10,9 @@ fp-info-cache
 *.lck
 _autosave-*
 \#auto_saved_files\#
+
+# KiCad fabrication exports (Gerbers, drill files, the zip for the board house): attached to GitHub Releases, not committed.
+*.gbr
+*.gbrjob
+*.drl
+VC-Adapter-DIY/*.zip
