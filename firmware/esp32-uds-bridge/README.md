@@ -73,6 +73,11 @@ host has said HELLO, the raw radio's channel and frame counts while Azahar drive
 wrapper's game, join/session/cable stage and frame counts. After a minute with nothing happening it
 dims, after ten it turns off; BOOT wakes it.
 
+On the ideaspark ESP32 board with the built-in 1.9-inch colour screen (ST7789, SPI), build with
+`sdkconfig.ideaspark19` added to the profile's defaults (the command is in that file): `main/display_spi.c` then
+draws the same 128x64 picture at 2x in the middle of it, in place of the OLED (CS GPIO15, DC GPIO2, SCK GPIO18,
+MOSI GPIO23, RST GPIO4, backlight GPIO32; BOOT wakes it).
+
 What it draws is `main/scene.c` (layout, icons, wording) using the calls in `main/screen.h`, on a
 128x64 grid with (0, 0) at the top left. Two tools in `tools/` (Python 3, nothing to install):
 

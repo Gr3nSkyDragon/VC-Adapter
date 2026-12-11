@@ -1,0 +1,4 @@
+# The ideaspark ESP32 board with the 1.9-inch colour screen (ESP32 only): display_spi.c draws the screen in place of display.c's OLED.
+# On top of the line's profile; for the 3DS side alone, as 2.1-uds for this chip:
+#   idf.py -B build-uds-esp32-ideaspark19 -D IDF_TARGET=esp32 -D SDKCONFIG=build-uds-esp32-ideaspark19/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.uds;sdkconfig.ideaspark19" -D PROJECT_VER=2.1-uds build
+CONFIG_UDS_DISPLAY_IDEASPARK19=y
