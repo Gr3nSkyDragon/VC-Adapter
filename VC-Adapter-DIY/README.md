@@ -20,10 +20,10 @@ Game Boy side only.)
 | R3 | 1 kOhm: EN to GND |
 | R4 | 150 Ohm: D2 and D3 to EN |
 | R5 | 2.2 kOhm: pull-up from pin 3 (the console's SI) to pin 1 |
-| D1, D2, D3 | Axial diodes, 7.62 mm lead spacing: D1 clamps EN to 3V3, D2 and D3 feed EN from the console's pin 1 and the XIAO's 5V |
+| D1, D2, D3 | Schottky diodes, all three the same, axial, 7.62 mm lead spacing: D1 clamps EN to 3V3, D2 and D3 feed EN from the console's pin 1 and the XIAO's 5V |
 
-The schematic gives no part number for the diodes. A low-drop (Schottky) type is the safer choice for D2: with a GBA game pin 1 is
-only 3.3 V, and D2's drop comes off what reaches EN. The resistors are small axial ones (DIN0204, 5.08 mm lead spacing).
+The schematic shows the diodes only as "D": use Schottky ones, as on the working board. With a GBA game pin 1 is only 3.3 V, and
+D2's drop comes off what reaches EN, so an ordinary silicon diode may leave EN too low. The resistors are small axial ones (DIN0204, 5.08 mm lead spacing).
 
 The link port's signals are 5 V when a GBA runs a Game Boy cartridge (3.3 V for a GBA game) and the ESP32's pins take 3.3 V, so
 the shifter's high side runs from the port's own VCC (pin 1) and follows the console; its low side runs from the XIAO's 3V3. The
