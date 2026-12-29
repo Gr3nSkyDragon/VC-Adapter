@@ -52,8 +52,8 @@ and a trade done; 1.8's measurements (README, "On hardware") carry over only as 
 
 2.1 changes three things from 2.0: the version, the no-Switch feature bit, and the uds line (`sdkconfig.uds`, the Switch side
 turned off, the same switch the aio line has always used). 2.1-ldn is 2.0-uds under its new name. All nine 2.1 images built
-(2026-11-19, ESP-IDF v6.1 `fff9895c`) with no new warnings; the uds image links none of the Switch side's code. **None has run on
-a board yet**: flash an S3 with 2.1-uds and check that HELLO answers at once with features `0x04` and that the port never drops.
+(2026-11-19, ESP-IDF v6.1 `fff9895c`) with no new warnings; the uds image links none of the Switch side's code. **Of these only
+2.1-aio is recorded as run on a board** (the VC-Adapter PCB v1.0, December 2026): flash an S3 with 2.1-uds and check that HELLO answers at once with features `0x04` and that the port never drops.
 
 ## Per chip
 

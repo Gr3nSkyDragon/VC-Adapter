@@ -128,7 +128,7 @@ GBC-type or universal cable).
 
 **The sense divider (optional).** Two equal resistors (100 kΩ each) in series from the port's VCC (pin 1, the same net that
 powers the shifter's HV side) to GND, with the point between them wired to an ADC pin (D4 = GPIO5 is free with the shared pinout;
-set `CONFIG_UDS_LINK_PORT_SENSE_GPIO=5`). The divider halves the port's voltage into the ESP32's range (5 V reads 2.5 V), so
+set `CONFIG_UDS_LINK_PORT_SENSE_GPIO=5`). The VC-Adapter PCB uses two 10 kΩ and the XIAO's MTCK pad, GPIO39, read as high or low. The divider halves the port's voltage into the ESP32's range (5 V reads 2.5 V), so
 the board can tell nothing / a GBA game (3.3 V) / a Game Boy game (5 V) apart: it starts the wrapper on its own only for a Game
 Boy game and stops 3 s after the console goes off. A 100 nF capacitor from the middle point to GND steadies the reading. Without
 the divider (`-1`, the default) the board assumes a Game Boy game is there.
@@ -468,7 +468,8 @@ Firmware 1.8 and 1.9 on hardware (2026-10-18, a XIAO ESP32-S3): through a real G
 mGBA standing in for the GB-Link, Pokemon Red traded with Virtual Console Blue; with mGBA's Switch backend, a Gen 3 trade went
 through the Switch side; the board went 3DS -> Switch -> 3DS -> Switch on one power-up. On the VC-Adapter board build (a
 breadboard: BOB-12009 shifter, GBA link plug), retail Red traded with VC Blue through the link port, with the relay and on its
-own. Not yet tried: a Gen 2 cartridge through the link port, a battery-powered board, and the VC-Adapter PCB itself.
+own. Not yet tried: a Gen 2 cartridge through the link port, and a battery-powered board. (The VC-Adapter
+PCB v1.0 has since been built and works with 2.1-aio, December 2026.)
 
 Firmware 2.0 on hardware (2026-10-25, the same breadboard, USB powered): FireRed, LeafGreen and Emerald traded with a Switch
 through the emulated Wireless Adapter, with the Switch leading the group and with the GBA leading it (the board hosting the

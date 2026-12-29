@@ -29,8 +29,8 @@ and is 2.1-ldn now.
 
 The board's GBA side on hardware (as firmware 2.0, before the merge with the 2.1 lines): the Switch side has traded both ways round
 (the Switch leading a group and the GBA leading one) with FireRed and Emerald, and with Ruby through the cable, repeated trade room
-visits and cartridge swaps included; the 3DS side has traded a Gen 1 cartridge with Virtual Console. Not yet tried: 2.1-aio itself,
-other activities than trading (battles), and Gen 2.
+visits and cartridge swaps included; the 3DS side has traded a Gen 1 cartridge with Virtual Console. 2.1-aio runs on the
+assembled VC-Adapter PCB v1.0 (December 2026). Not recorded as tried: other activities than trading (battles), and Gen 2.
 
 Release images and `uds-esp32-setup.exe` (which flashes an image and stores the keys the board needs; it finds out which chip the
 board has and picks that image, for every chip but the S2) are on the Releases page.
@@ -40,7 +40,7 @@ See `firmware/esp32-uds-bridge/README.md` for the hardware, flashing, the protoc
 | --- | --- |
 | `firmware/esp32-uds-bridge` | ESP-IDF firmware for the board; `ldn/` is GB-Link Switch LDN's bridge (see its README) |
 | `tools` | PC programs: `uds-esp32-setup.exe` (flash a release image and store the 3DS and Switch keys, no Python or ESP-IDF needed), `uds-gblink-relay.exe` (carries a GB-Link's frames to the board when both are on the PC's USB, or with `--port` shows the log of a VC-Adapter board) |
-| `VC-Adapter-DIY` | KiCad 10 project for the VC-Adapter board: **proof of concept, PCB unfinished** (see its README) |
+| `VC-Adapter-DIY` | KiCad 10 project for the VC-Adapter board, PCB v1.0 (parts and assembly in its README; Gerbers on the Releases page) |
 
 ## Building
 
